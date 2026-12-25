@@ -63,6 +63,30 @@ class ApplicationTest {
     }
 
     @Test
+    fun `非法客户端请求标识不会被回传且会生成服务端标识`() = testApplication {
+        application {
+            module()
+            routing {
+                get("/test-invalid-request-id") {
+                    throw IllegalArgumentException("测试参数无效")
+                }
+            }
+        }
+
+        val invalidRequestId = "client request id"
+        val response = client.get("/test-invalid-request-id") {
+            header("X-Request-ID", invalidRequestId)
+        }
+        val serverRequestId = response.headers["X-Request-ID"]
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertTrue(serverRequestId != null)
+        assertTrue(serverRequestId != invalidRequestId)
+        assertTrue(serverRequestId.matches(Regex("[0-9a-fA-F-]{36}")))
+        assertTrue(response.bodyAsText().contains(serverRequestId))
+    }
+
+    @Test
     fun `未处理异常返回统一内部错误和请求标识`() = testApplication {
         application {
             module()
@@ -81,5 +105,27 @@ class ApplicationTest {
         assertEquals("server-error-123", response.headers["X-Request-ID"])
         assertTrue(response.bodyAsText().contains("INTERNAL_ERROR"))
         assertTrue(response.bodyAsText().contains("server-error-123"))
+    }
+    @Test
+    fun `授权拒绝返回统一403与请求标识`() = testApplication {
+        application {
+            module()
+            routing {
+                get("/test-authorization-denied") {
+                    throw com.jaydocoder.plateview.server.auth.AuthorizationDeniedException(
+                        userId = 7,
+                        code = com.jaydocoder.plateview.server.auth.PermissionCode.ADMIN_USERS_MANAGE,
+                    )
+                }
+            }
+        }
+
+        val response = client.get("/test-authorization-denied") {
+            header("X-Request-ID", "authorization-denied-123")
+        }
+
+        assertEquals(HttpStatusCode.Forbidden, response.status)
+        assertTrue(response.bodyAsText().contains("AUTHORIZATION_DENIED"))
+        assertTrue(response.bodyAsText().contains("authorization-denied-123"))
     }
 }

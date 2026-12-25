@@ -10,6 +10,7 @@ import com.jaydocoder.plateview.server.admin.AdminValidationException
 import com.jaydocoder.plateview.server.vehicle.VehicleNotFoundException
 import com.jaydocoder.plateview.server.vehicle.VehicleSearchKeywordException
 import com.jaydocoder.plateview.server.vehicle.VehicleCatalogVersionConflictException
+import com.jaydocoder.plateview.server.auth.AuthorizationDeniedException
 import com.jaydocoder.plateview.server.auth.ProfileConflictException
 import com.jaydocoder.plateview.server.schedule.ScheduleNotFoundException
 import com.jaydocoder.plateview.server.schedule.SchedulePermissionException
@@ -103,6 +104,13 @@ internal fun Application.configureErrorHandling() {
                     message = cause.message ?: "导入批次状态冲突",
                     requestId = call.callId,
                 ),
+            )
+        }
+
+        exception<AuthorizationDeniedException> { call, cause ->
+            call.respondApiError(
+                status = HttpStatusCode.Forbidden,
+                message = ApiErrorResponse("AUTHORIZATION_DENIED", cause.message ?: "没有权限", call.callId),
             )
         }
 
