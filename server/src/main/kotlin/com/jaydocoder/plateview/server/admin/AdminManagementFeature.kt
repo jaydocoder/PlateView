@@ -5,12 +5,18 @@ import com.jaydocoder.plateview.server.auth.receiveAvatarUpload
 import com.jaydocoder.plateview.server.infrastructure.database.AuditEvent
 import com.jaydocoder.plateview.server.infrastructure.database.AuditLogWriterKey
 import com.jaydocoder.plateview.server.infrastructure.database.DataSourceKey
+import com.jaydocoder.plateview.server.auth.AuthorizationDeniedException
+import com.jaydocoder.plateview.server.auth.AuthorizationService
+import com.jaydocoder.plateview.server.auth.PermissionCode
+import com.jaydocoder.plateview.server.auth.PermissionEffect
 import com.jaydocoder.plateview.server.vehicle.VehicleCategory
+import kotlinx.serialization.json.buildJsonObject
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.auth.authenticate
+import io.ktor.server.auth.principal
 import io.ktor.server.plugins.callid.callId
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
@@ -23,11 +29,10 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-
 internal fun Application.configureAdminManagementFeature() {
     val dataSource = attributes.getOrNull(DataSourceKey) ?: return
     val service = AdminManagementService(dataSource)
+    val authorization = AuthorizationService(dataSource)
 
     routing {
         authenticate("access-token") {
@@ -139,6 +144,18 @@ internal fun Application.configureAdminManagementFeature() {
                         )
                         call.respond(user.toResponse(service.isPrimaryAdministrator(actorId)))
                     }
+                    put("/{userId}/permissions/{permissionCode}") {
+                        val actorId = call.principalUserId()
+                        val code = call.permissionCode()
+                        val effect = call.receive<PermissionOverrideRequest>().toEffect()
+                        authorization.setUserOverride(actorId, call.userId(), code, effect, call.callId)
+                        call.respond(HttpStatusCode.NoContent)
+                    }
+                    delete("/{userId}/permissions/{permissionCode}") {
+                        val actorId = call.principalUserId()
+                        authorization.setUserOverride(actorId, call.userId(), call.permissionCode(), null, call.callId)
+                        call.respond(HttpStatusCode.NoContent)
+                    }
                     post("/{userId}/avatar") {
                         val actorId = call.requireAdministrator() ?: return@post
                         val user = service.updateUserAvatar(
@@ -211,8 +228,18 @@ private fun ApplicationCall.vehicleId(): Long = parameters["vehicleId"]?.toLongO
 private fun ApplicationCall.userId(): Long = parameters["userId"]?.toLongOrNull()
     ?: throw AdminValidationException("账号标识无效")
 
+private fun ApplicationCall.permissionCode(): PermissionCode = parameters["permissionCode"]?.let(PermissionCode::fromCode)
+    ?: throw AdminValidationException("权限代码无效")
+private fun ApplicationCall.principalUserId(): Long =
+    principal<io.ktor.server.auth.jwt.JWTPrincipal>()?.payload?.getClaim("userId")?.asLong()
+        ?: throw com.jaydocoder.plateview.server.auth.AuthorizationDeniedException(0, PermissionCode.ADMIN_USERS_MANAGE)
 private fun ApplicationCall.expectedVersion(): Int = request.headers["If-Match-Version"]?.toIntOrNull()
     ?: throw AdminValidationException("缺少或无效的版本号")
+
+@Serializable
+private data class PermissionOverrideRequest(val effect: String) {
+    fun toEffect(): PermissionEffect = parseEnum(effect, "权限效应") { AdminValidationException("权限效应无效") }
+}
 
 private fun ApplicationCall.pageLimit(): Int = request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_PAGE_LIMIT
 private fun ApplicationCall.pageOffset(): Int = request.queryParameters["offset"]?.toIntOrNull() ?: 0

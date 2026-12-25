@@ -241,13 +241,20 @@ internal class AdminManagementService(
         expectedVersion.requireNonNegative("账号版本")
         command.validate()
         inTransaction { connection ->
+            com.jaydocoder.plateview.server.auth.AdminPrincipalMutationGuard.acquire(connection)
             val existing = connection.findUserForUpdate(userId) ?: throw AdminResourceNotFoundException("账号不存在")
             val profileChangeRequested = command.username != null || command.password != null || command.realName != null
             val scheduleAccessChangeRequested = command.scheduleAccessEnabled != null
-            val updatePolicyChangeRequested = command.updatePolicy != null
-            val vehicleDataAccessChangeRequested = command.otherLongTermAccessEnabled != null || command.residentRemarksAccessEnabled != null || command.wechatWorkOrderAccessEnabled != null
             val roleOrStatusChanged = command.role != existing.role || command.status != existing.status
             val userInfoChanged = hasUserInfoChanged(existing, command)
+            val updatePolicyChangeRequested = command.updatePolicy != null
+            val vehicleDataAccessChangeRequested = command.otherLongTermAccessEnabled != null || command.residentRemarksAccessEnabled != null || command.wechatWorkOrderAccessEnabled != null
+            if (com.jaydocoder.plateview.server.auth.AdminPrincipalMutationGuard.isMappedSuperAdmin(connection, userId) &&
+                existing.status == AdminUserStatus.ACTIVE &&
+                (command.role != AdminRole.ADMIN || command.status != AdminUserStatus.ACTIVE)
+            ) {
+                com.jaydocoder.plateview.server.auth.AdminPrincipalMutationGuard.requireOtherEffectiveManager(connection, userId)
+            }
             AdminUserProfilePolicy.requireModificationAllowed(
                 canManageOtherUserProfiles = connection.isPrimaryAdministrator(actorId),
                 profileChangeRequested = profileChangeRequested || scheduleAccessChangeRequested || updatePolicyChangeRequested || vehicleDataAccessChangeRequested,
