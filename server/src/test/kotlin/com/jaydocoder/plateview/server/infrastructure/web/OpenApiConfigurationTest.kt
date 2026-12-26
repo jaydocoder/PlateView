@@ -103,6 +103,36 @@ class OpenApiConfigurationTest {
     }
 
     @Test
+    fun `config defaults are declared before env overrides in hocon`() {
+        // HOCON 语义：同一键重复赋值时后者覆盖前者。
+        // 若写成 `x = ${?ENV}` 然后 `x = 默认值`，环境变量永远不生效（真实事故：生产
+        // OPENAPI_PRODUCTION=true 无效，Swagger 对公网暴露）。这里断言每个键都先给默认值，
+        // 再允许环境变量覆盖。
+        val configText = javaClass.classLoader.getResourceAsStream("application.conf")?.bufferedReader()?.readText()
+            ?: error("application.conf 未在 classpath 中")
+        val envWithDefault = listOf(
+            "port = ${'$'}{?PORT}",
+            "migrateOnStart = ${'$'}{?DATABASE_MIGRATE_ON_START}",
+            "accessTokenMinutes = ${'$'}{?ACCESS_TOKEN_MINUTES}",
+            "refreshTokenDays = ${'$'}{?REFRESH_TOKEN_DAYS}",
+            "webCookieSecure = ${'$'}{?WEB_COOKIE_SECURE}",
+            "enabled = ${'$'}{?OPENAPI_ENABLED}",
+            "production = ${'$'}{?OPENAPI_PRODUCTION}",
+        )
+        envWithDefault.forEach { line ->
+            val index = configText.indexOf(line)
+            assertTrue(index >= 0, "缺少环境变量覆盖行：$line")
+            val key = line.substringBefore(" =")
+            val preceding = configText.substring(0, index)
+            val lastAssignment = preceding.lineSequence().lastOrNull { it.trim().startsWith("$key =") }?.trim()
+            assertTrue(
+                lastAssignment != null && !lastAssignment.contains('?'),
+                "「$key」的默认值必须写在 ${'$'}{?ENV} 之前（HOCON 后者覆盖前者），当前前一行是：$lastAssignment",
+            )
+        }
+    }
+
+    @Test
     fun `all documented routes declare summary tags and spec id in source`() {
         // 通过源码级断言确保没有遗漏 documented 路由：
         // 路由必须使用 smiley4 的 documented 版本，并带 specId/summary/tags。
