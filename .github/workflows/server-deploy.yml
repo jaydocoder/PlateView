@@ -75,6 +75,9 @@ jobs:
       - name: 配置 Gradle 缓存
         uses: gradle/actions/setup-gradle@v4
 
+      - name: 生成 jOOQ 源码（隔离 PostgreSQL）
+        run: bash infra/jooq-codegen.sh
+
       - name: 执行服务端测试
         working-directory: server
         run: ./gradlew --no-daemon test

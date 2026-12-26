@@ -1,8 +1,13 @@
 package com.jaydocoder.plateview.server.vehicle
 
+import com.jaydocoder.plateview.server.infrastructure.web.OPENAPI_SPEC_ID
+import io.github.smiley4.ktorswaggerui.dsl.routing.get as documentedGet
 import com.jaydocoder.plateview.server.infrastructure.database.AuditEvent
 import com.jaydocoder.plateview.server.infrastructure.database.AuditLogWriterKey
 import com.jaydocoder.plateview.server.infrastructure.database.DataSourceKey
+import com.jaydocoder.plateview.server.infrastructure.web.requestContext
+import com.jaydocoder.plateview.server.auth.AuthorizationService
+import com.jaydocoder.plateview.server.auth.PermissionCode
 import com.jaydocoder.plateview.server.client.ClientPolicyService
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
@@ -11,7 +16,6 @@ import io.ktor.server.application.call
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.principal
-import io.ktor.server.plugins.callid.callId
 import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
@@ -26,33 +30,60 @@ internal fun Application.configureVehicleQueryFeature() {
     val dataSource = attributes.getOrNull(DataSourceKey) ?: return
     val service = VehicleQueryService(dataSource)
     val policyService = ClientPolicyService(dataSource)
+    val authorization = AuthorizationService(dataSource)
     routing {
         authenticate("access-token") {
             route("/vehicles") {
-                get("/search") {
+                documentedGet("/search", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "按关键词搜索车辆"
+                    description = "按车牌、姓名、单位等字段搜索候选车辆"
+                    tags = setOf("VehicleQuery")
+                    request { queryParameter<String>("keyword") { description = "关键词，至少 1 个有效字符" } }
+                    response {
+                        code(HttpStatusCode.OK) { body<VehicleSearchResponse>() }
+                        code(HttpStatusCode.Forbidden) { description = "车辆访问已关闭" }
+                    }
+                }) {
                     val actorId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                     val accessScope = service.accessScope(actorId)
                     val limit = policyService.resultLimits(actorId).vehicle
                     if (limit == 0) {
                         call.respond(HttpStatusCode.Forbidden, mapOf("message" to "匹配车辆访问已关闭"))
-                        return@get
+                        return@documentedGet
                     }
                     val page = service.searchPage(call.request.queryParameters["keyword"].orEmpty(), accessScope, limit)
                     call.respond(VehicleSearchResponse(page.revision, page.items.map(VehicleSearchCandidate::toResponse)))
                 }
-                get("/catalog/version") {
+                documentedGet("/catalog/version", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取车辆目录版本"
+                    description = "返回当前用户权限范围对应的车辆目录版本"
+                    tags = setOf("VehicleQuery")
+                    response { code(HttpStatusCode.OK) { body<VehicleCatalogVersionResponse>() } }
+                }) {
                     val actorId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                     if (policyService.resultLimits(actorId).vehicle == 0) {
                         call.respond(HttpStatusCode.Forbidden, mapOf("message" to "匹配车辆访问已关闭"))
-                        return@get
+                        return@documentedGet
                     }
                     call.respond(VehicleCatalogVersionResponse(service.catalogVersion(service.accessScope(actorId))))
                 }
-                get("/catalog") {
+                documentedGet("/catalog", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "分页读取车辆目录"
+                    description = "按目录版本分页返回可见车辆"
+                    tags = setOf("VehicleQuery")
+                    request {
+                        queryParameter<String>("limit") { description = "分页大小，1-500" }
+                        queryParameter<String>("offset") { description = "分页偏移" }
+                    }
+                    response { code(HttpStatusCode.OK) { body<VehicleCatalogResponse>() } }
+                }) {
                     val actorId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                     if (policyService.resultLimits(actorId).vehicle == 0) {
                         call.respond(HttpStatusCode.Forbidden, mapOf("message" to "匹配车辆访问已关闭"))
-                        return@get
+                        return@documentedGet
                     }
                     val accessScope = service.accessScope(actorId)
                     val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 500
@@ -60,11 +91,22 @@ internal fun Application.configureVehicleQueryFeature() {
                     val page = service.catalog(accessScope, limit, offset)
                     call.respond(VehicleCatalogResponse(page.revision, page.total, page.items.map(VehicleSearchCandidate::toResponse)))
                 }
-                get("/catalog/full") {
+                documentedGet("/catalog/full", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取全量车辆目录页"
+                    description = "按指定目录版本读取全量目录页"
+                    tags = setOf("VehicleQuery")
+                    request {
+                        queryParameter<String>("version") { description = "目标目录版本" }
+                        queryParameter<String>("limit") { description = "分页大小，1-500" }
+                        queryParameter<String>("offset") { description = "分页偏移" }
+                    }
+                    response { code(HttpStatusCode.OK) { body<VehicleFullCatalogResponse>() } }
+                }) {
                     val actorId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                     if (policyService.resultLimits(actorId).vehicle == 0) {
                         call.respond(HttpStatusCode.Forbidden, mapOf("message" to "匹配车辆访问已关闭"))
-                        return@get
+                        return@documentedGet
                     }
                     val accessScope = service.accessScope(actorId)
                     val version = call.request.queryParameters["version"]?.toLongOrNull()
@@ -80,11 +122,23 @@ internal fun Application.configureVehicleQueryFeature() {
                         ),
                     )
                 }
-                get("/catalog/changes") {
+                documentedGet("/catalog/changes", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取车辆目录变更"
+                    description = "按版本区间增量拉取目录变更"
+                    tags = setOf("VehicleQuery")
+                    request {
+                        queryParameter<String>("afterRevision") { description = "本地已同步版本" }
+                        queryParameter<String>("afterId") { description = "同版本内已同步实体标识" }
+                        queryParameter<String>("targetRevision") { description = "目标目录版本" }
+                        queryParameter<String>("limit") { description = "分页大小，1-200" }
+                    }
+                    response { code(HttpStatusCode.OK) { body<VehicleCatalogChangeResponse>() } }
+                }) {
                     val actorId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                     if (policyService.resultLimits(actorId).vehicle == 0) {
                         call.respond(HttpStatusCode.Forbidden, mapOf("message" to "匹配车辆访问已关闭"))
-                        return@get
+                        return@documentedGet
                     }
                     val accessScope = service.accessScope(actorId)
                     val afterRevision = call.request.queryParameters["afterRevision"]?.toLongOrNull() ?: 0L
@@ -94,11 +148,21 @@ internal fun Application.configureVehicleQueryFeature() {
                     val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 200
                     call.respond(service.changes(accessScope, afterRevision, afterId, targetRevision, limit).toResponse())
                 }
-                get("/{vehicleId}") {
+                documentedGet("/{vehicleId}", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取车辆详情"
+                    description = "返回车辆详情、人员/单位资料与目录版本；隐藏长期车辆权限不足时返回 404"
+                    tags = setOf("VehicleQuery")
+                    request { pathParameter<String>("vehicleId") { description = "车辆标识" } }
+                    response {
+                        code(HttpStatusCode.OK) { body<VehicleDetailResponse>() }
+                        code(HttpStatusCode.NotFound) { description = "车辆不存在或不可见" }
+                    }
+                }) {
                     val actorId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                     if (policyService.resultLimits(actorId).vehicle == 0) {
                         call.respond(HttpStatusCode.Forbidden, mapOf("message" to "匹配车辆访问已关闭"))
-                        return@get
+                        return@documentedGet
                     }
                     val vehicleId = call.vehicleId()
                     val accessScope = service.accessScope(actorId)
@@ -137,7 +201,7 @@ private fun ApplicationCall.auditVehicleDetail(
             targetType = "VEHICLE",
             targetId = vehicleId,
             resultStatus = resultStatus,
-            requestId = callId,
+            requestId = requestContext().requestId,
             metadata = buildJsonObject {
                 normalizedPlate?.let { put("normalizedPlate", JsonPrimitive(it)) }
                 put("device", JsonPrimitive(deviceCategory()))

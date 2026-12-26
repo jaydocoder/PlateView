@@ -1,16 +1,23 @@
 package com.jaydocoder.plateview.server.admin
 
+import com.jaydocoder.plateview.server.auth.AuthorizationService
 import com.jaydocoder.plateview.server.auth.AvatarUpload
-import com.jaydocoder.plateview.server.auth.isPrimaryAdministrator
-import com.jaydocoder.plateview.server.vehicle.VehicleCategory
+import com.jaydocoder.plateview.server.auth.PermissionCode
+import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
+import com.jaydocoder.plateview.server.jooq.tables.AuditLogs.AUDIT_LOGS
+import com.jaydocoder.plateview.server.jooq.tables.ImportBatches.IMPORT_BATCHES
+import com.jaydocoder.plateview.server.jooq.tables.LongTermProfiles.LONG_TERM_PROFILES
+import com.jaydocoder.plateview.server.jooq.tables.RefreshSessions.REFRESH_SESSIONS
+import com.jaydocoder.plateview.server.jooq.tables.ResidentProfiles.RESIDENT_PROFILES
+import com.jaydocoder.plateview.server.jooq.tables.Users.USERS
+import com.jaydocoder.plateview.server.jooq.tables.Vehicles.VEHICLES
 import com.jaydocoder.plateview.server.vehicle.VehicleAccessScope
+import com.jaydocoder.plateview.server.vehicle.VehicleCategory
 import com.jaydocoder.plateview.server.vehicle.canViewVehicleCandidate
 import com.jaydocoder.plateview.server.vehicle.canViewVehicleDetail
 import com.jaydocoder.plateview.server.vehicle.normalizePlate
 import java.sql.Connection
-import java.sql.ResultSet
 import java.sql.SQLException
-import java.sql.Statement
 import java.time.Instant
 import javax.sql.DataSource
 import kotlinx.serialization.json.Json
@@ -18,96 +25,136 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import org.jooq.impl.DSL
 import org.mindrot.jbcrypt.BCrypt
 
 internal class AdminManagementService(
     private val dataSource: DataSource,
 ) {
-    fun isPrimaryAdministrator(actorId: Long): Boolean = dataSource.connection.use { it.isPrimaryAdministrator(actorId) }
-
+    private val authorization = AuthorizationService(dataSource)
+    fun isPrimaryAdministrator(actorId: Long): Boolean = authorization.hasPermission(actorId, PermissionCode.ADMIN_USERS_MANAGE)
     fun dashboardSummary(actorId: Long): AdminDashboardSummary = dataSource.connection.use { connection ->
-        val primaryAdministrator = connection.isPrimaryAdministrator(actorId)
+        val primaryAdministrator = isPrimaryAdministrator(actorId)
         val accessScope = connection.vehicleAccessScope(actorId)
-        connection.prepareStatement(
-            """
-            SELECT
-                (SELECT COUNT(*) FROM vehicles WHERE (? OR category <> 'OTHER_LONG_TERM' OR status IN ('BLACKLISTED', 'STRICT_CHECK'))) AS vehicle_count,
-                (SELECT COUNT(*) FROM users) AS user_count,
-                (SELECT COUNT(*) FROM import_batches) AS import_batch_count
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setBoolean(1, accessScope.otherLongTermAccessEnabled)
-            statement.executeQuery().use { result ->
-                check(result.next()) { "管理概览统计未返回结果" }
-                AdminDashboardSummary(
-                    vehicleCount = result.getInt("vehicle_count"),
-                    userCount = result.getInt("user_count"),
-                    importBatchCount = result.getInt("import_batch_count"),
-                    isPrimaryAdministrator = primaryAdministrator,
-                    showSchedulePlanner = primaryAdministrator,
-                    showWechatSync = primaryAdministrator,
-                    updatedAt = Instant.now(),
-                )
-            }
-        }
+        val dsl = JooqConfiguration.dsl(connection)
+        val vehicleCount = dsl.selectCount().from(VEHICLES)
+            .where(
+                if (accessScope.otherLongTermAccessEnabled) DSL.noCondition()
+                else DSL.field("category", String::class.java).ne("OTHER_LONG_TERM")
+                    .or(DSL.field("status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK")),
+            )
+            .fetchOne(0, Int::class.java) ?: 0
+        val userCount = dsl.selectCount().from(USERS).fetchOne(0, Int::class.java) ?: 0
+        val importBatchCount = dsl.selectCount().from(IMPORT_BATCHES).fetchOne(0, Int::class.java) ?: 0
+        AdminDashboardSummary(
+            vehicleCount = vehicleCount,
+            userCount = userCount,
+            importBatchCount = importBatchCount,
+            isPrimaryAdministrator = primaryAdministrator,
+            showSchedulePlanner = primaryAdministrator,
+            showWechatSync = primaryAdministrator,
+            updatedAt = Instant.now(),
+        )
     }
 
     fun listVehicles(actorId: Long, keyword: String?, status: AdminVehicleStatus?, limit: Int, offset: Int): AdminVehiclePage {
         val normalizedKeyword = keyword?.takeIf(String::isNotBlank)?.let(::normalizePlate)
         return dataSource.connection.use { connection ->
             val accessScope = connection.vehicleAccessScope(actorId)
-            val items = connection.prepareStatement(SELECT_VEHICLES).use { statement ->
-                statement.setString(1, normalizedKeyword?.let { "%$it%" })
-                statement.setString(2, normalizedKeyword?.let { "%$it%" })
-                statement.setString(3, status?.name)
-                statement.setString(4, status?.name)
-                statement.setBoolean(5, accessScope.otherLongTermAccessEnabled)
-                statement.setInt(6, limit.coerceIn(1, MAX_PAGE_SIZE))
-                statement.setInt(7, offset.coerceAtLeast(0))
-                statement.executeQuery().use { result ->
-                    buildList {
-                        while (result.next()) {
-                            val item = result.toVehicleListItem()
-                            if (canViewVehicleCandidate(item.category, item.status.name, accessScope)) add(item)
-                        }
-                    }
+            val dsl = JooqConfiguration.dsl(connection)
+            val where = DSL.noCondition()
+                .let { condition ->
+                    val withKeyword = if (normalizedKeyword == null) condition else condition.and(
+                        DSL.field("normalized_plate").like("%$normalizedKeyword%"),
+                    )
+                    val withStatus = if (status == null) withKeyword else withKeyword.and(DSL.field("status").eq(status.name))
+                    if (accessScope.otherLongTermAccessEnabled) withStatus else withStatus.and(
+                        DSL.field("category").ne("OTHER_LONG_TERM").or(DSL.field("status").`in`("BLACKLISTED", "STRICT_CHECK")),
+                    )
                 }
-            }
-            val total = connection.prepareStatement(COUNT_VEHICLES).use { statement ->
-                statement.setString(1, normalizedKeyword?.let { "%$it%" })
-                statement.setString(2, normalizedKeyword?.let { "%$it%" })
-                statement.setString(3, status?.name)
-                statement.setString(4, status?.name)
-                statement.setBoolean(5, accessScope.otherLongTermAccessEnabled)
-                statement.executeQuery().use { result -> result.next(); result.getInt(1) }
-            }
+            val items = dsl.select(
+                    DSL.field("id", Long::class.java),
+                    DSL.field("plate_number", String::class.java),
+                    DSL.field("category", String::class.java),
+                    DSL.field("status", String::class.java),
+                    DSL.field("version", Int::class.java),
+                    DSL.field("vehicle_type", String::class.java),
+                )
+                .from(VEHICLES)
+                .where(where)
+                .orderBy(DSL.field("status"), DSL.field("normalized_plate"), DSL.field("id"))
+                .limit(limit.coerceIn(1, MAX_PAGE_SIZE))
+                .offset(offset.coerceAtLeast(0))
+                .fetch()
+                .mapNotNull { record ->
+                    val item = AdminVehicleListItem(
+                        id = record.get(0, Long::class.java) ?: return@mapNotNull null,
+                        plateNumber = record.get(1, String::class.java) ?: return@mapNotNull null,
+                        category = VehicleCategory.valueOf(record.get(2, String::class.java) ?: return@mapNotNull null),
+                        status = AdminVehicleStatus.valueOf(record.get(3, String::class.java) ?: return@mapNotNull null),
+                        version = record.get(4, Int::class.java) ?: 0,
+                        vehicleType = record.get(5, String::class.java),
+                    )
+                    item.takeIf { canViewVehicleCandidate(it.category, it.status.name, accessScope) }
+                }
+            val total = dsl.selectCount().from(VEHICLES).where(where).fetchOne(0, Int::class.java) ?: 0
             AdminVehiclePage(items = items, total = total)
         }
     }
 
     fun getVehicle(vehicleId: Long, actorId: Long): AdminVehicleRecord = dataSource.connection.use { connection ->
         val accessScope = connection.vehicleAccessScope(actorId)
-        connection.prepareStatement(SELECT_VEHICLE).use { statement ->
-            statement.setLong(1, vehicleId.requirePositive("车辆标识"))
-            statement.setBoolean(2, accessScope.otherLongTermAccessEnabled)
-            statement.executeQuery().use { result ->
-                if (!result.next()) throw AdminResourceNotFoundException("车辆不存在")
-                result.toVehicleRecord().visibleTo(accessScope)
-            }
-        }
+        val condition = DSL.field("v.id", Long::class.java).eq(vehicleId.requirePositive("车辆标识"))
+            .and(
+                if (accessScope.otherLongTermAccessEnabled) DSL.noCondition()
+                else DSL.field("v.category", String::class.java).ne("OTHER_LONG_TERM")
+                    .or(DSL.field("v.status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK")),
+            )
+        val row = connection.vehicleRecordQuery(condition)
+            .fetchOne() ?: throw AdminResourceNotFoundException("车辆不存在")
+        row.toVehicleRecord().visibleTo(accessScope)
     }
 
     private fun getVehicleUnfiltered(vehicleId: Long): AdminVehicleRecord = dataSource.connection.use { connection ->
-        connection.prepareStatement(SELECT_VEHICLE_UNFILTERED).use { statement ->
-            statement.setLong(1, vehicleId.requirePositive("车辆标识"))
-            statement.executeQuery().use { result ->
-                if (result.next()) result.toVehicleRecord() else throw AdminResourceNotFoundException("车辆不存在")
-            }
-        }
+        connection.vehicleRecordQuery(DSL.field("v.id", Long::class.java).eq(vehicleId.requirePositive("车辆标识")))
+            .fetchOne()
+            ?.toVehicleRecord() ?: throw AdminResourceNotFoundException("车辆不存在")
     }
 
+    private fun Connection.vehicleRecordQuery(condition: org.jooq.Condition): org.jooq.SelectConditionStep<org.jooq.Record> {
+        @Suppress("UNCHECKED_CAST")
+        return vehicleRecordSelect(condition) as org.jooq.SelectConditionStep<org.jooq.Record>
+    }
+
+    private fun Connection.vehicleRecordSelect(condition: org.jooq.Condition): org.jooq.SelectConditionStep<org.jooq.Record18<Long, String, String, String, String, Int, String, String, Long, String, String, String, String, Long, String, String, String, String>> =
+        JooqConfiguration.dsl(this)
+        .select(
+            DSL.field("v.id", Long::class.java).`as`("id"),
+            DSL.field("v.plate_number", String::class.java).`as`("plate_number"),
+            DSL.field("v.normalized_plate", String::class.java).`as`("normalized_plate"),
+            DSL.field("v.category", String::class.java).`as`("category"),
+            DSL.field("v.status", String::class.java).`as`("status"),
+            DSL.field("v.version", Int::class.java).`as`("version"),
+            DSL.field("v.vehicle_type", String::class.java).`as`("vehicle_type"),
+            DSL.field("v.attributes::text", String::class.java).`as`("attributes"),
+            DSL.field("rp.id", Long::class.java).`as`("resident_profile_id"),
+            DSL.field("rp.owner_name", String::class.java).`as`("owner_name"),
+            DSL.field("rp.identity_card_number", String::class.java).`as`("identity_card_number"),
+            DSL.field("rp.contact_phone", String::class.java).`as`("contact_phone"),
+            DSL.field("rp.remarks", String::class.java).`as`("resident_remarks"),
+            DSL.field("lp.id", Long::class.java).`as`("long_term_profile_id"),
+            DSL.field("lp.organization_name", String::class.java).`as`("organization_name"),
+            DSL.field("lp.pass_holder", String::class.java).`as`("pass_holder"),
+            DSL.field("lp.passage_details", String::class.java).`as`("passage_details"),
+            DSL.field("lp.remarks", String::class.java).`as`("long_term_remarks"),
+        )
+        .from(VEHICLES.`as`("v"))
+        .leftJoin(RESIDENT_PROFILES.`as`("rp")).on(DSL.field("rp.vehicle_id", Long::class.java).eq(DSL.field("v.id", Long::class.java)))
+        .leftJoin(LONG_TERM_PROFILES.`as`("lp")).on(DSL.field("lp.vehicle_id", Long::class.java).eq(DSL.field("v.id", Long::class.java)))
+        .where(condition)
+
     fun vehicleCreationCapabilities(actorId: Long): AdminVehicleCreationCapabilities = dataSource.connection.use { connection ->
-        AdminVehicleCreationPolicy.capabilities(connection.isPrimaryAdministrator(actorId))
+        AdminVehicleCreationPolicy.capabilities(isPrimaryAdministrator(actorId))
     }
 
     fun createVehicle(command: AdminVehicleCommand, actorId: Long): AdminVehicleRecord {
@@ -115,24 +162,25 @@ internal class AdminManagementService(
         val vehicleId = try {
             inTransaction { connection ->
                 AdminVehicleCreationPolicy.requireCreationAllowed(
-                    isPrimaryAdministrator = connection.isPrimaryAdministrator(actorId),
+                    isPrimaryAdministrator = isPrimaryAdministrator(actorId),
                     category = command.category,
                 )
-                connection.prepareStatement(INSERT_VEHICLE, Statement.RETURN_GENERATED_KEYS).use { statement ->
-                    statement.setString(1, command.plateNumber.trim())
-                    statement.setString(2, normalizePlate(command.plateNumber))
-                    statement.setString(3, command.category.name)
-                    statement.setNullableString(4, command.vehicleType.trimToNull())
-                    statement.setString(5, AdminVehicleStatus.ACTIVE.name)
-                    statement.setString(6, Json.encodeToString(JsonObject.serializer(), command.attributes))
-                    statement.setLong(7, actorId)
-                    statement.setLong(8, actorId)
-                    statement.executeUpdate()
-                    statement.generatedKeys.use { keys ->
-                        if (!keys.next()) error("创建车辆后未返回标识")
-                        keys.getLong(1)
-                    }
-                }.also { vehicleId -> upsertProfiles(connection, vehicleId, command, actorId) }
+                val vehicleId = JooqConfiguration.dsl(connection).insertInto(VEHICLES)
+                    .columns(
+                        DSL.field("plate_number"), DSL.field("normalized_plate"), DSL.field("category"),
+                        DSL.field("vehicle_type"), DSL.field("status"), DSL.field("attributes"),
+                        DSL.field("created_by"), DSL.field("updated_by"),
+                    )
+                    .values(
+                        command.plateNumber.trim(), normalizePlate(command.plateNumber), command.category.name,
+                        command.vehicleType.trimToNull(), AdminVehicleStatus.ACTIVE.name,
+                        Json.encodeToString(JsonObject.serializer(), command.attributes), actorId, actorId,
+                    )
+                    .returning(DSL.field("id"))
+                    .fetchOne(0, Long::class.java)
+                    ?: error("创建车辆后未返回标识")
+                upsertProfiles(connection, vehicleId, command, actorId)
+                vehicleId
             }
         } catch (exception: SQLException) {
             throw exception.toAdminException()
@@ -149,21 +197,21 @@ internal class AdminManagementService(
                 val existingCategory = connection.findVehicleCategoryForUpdate(vehicleId)
                     ?: throw AdminResourceNotFoundException("车辆不存在")
                 AdminVehicleCreationPolicy.requireUpdateAllowed(
-                    isPrimaryAdministrator = connection.isPrimaryAdministrator(actorId),
+                    isPrimaryAdministrator = isPrimaryAdministrator(actorId),
                     originalCategory = existingCategory,
                     requestedCategory = command.category,
                 )
-                val changed = connection.prepareStatement(UPDATE_VEHICLE).use { statement ->
-                    statement.setString(1, command.plateNumber.trim())
-                    statement.setString(2, normalizePlate(command.plateNumber))
-                    statement.setString(3, command.category.name)
-                    statement.setNullableString(4, command.vehicleType.trimToNull())
-                    statement.setString(5, Json.encodeToString(JsonObject.serializer(), command.attributes))
-                    statement.setLong(6, actorId)
-                    statement.setLong(7, vehicleId)
-                    statement.setInt(8, expectedVersion)
-                    statement.executeUpdate()
-                }
+                val changed = JooqConfiguration.dsl(connection).update(VEHICLES)
+                    .set(DSL.field("plate_number"), command.plateNumber.trim())
+                    .set(DSL.field("normalized_plate"), normalizePlate(command.plateNumber))
+                    .set(DSL.field("category"), command.category.name)
+                    .set(DSL.field("vehicle_type"), command.vehicleType.trimToNull())
+                    .set(DSL.field("attributes"), Json.encodeToString(JsonObject.serializer(), command.attributes))
+                    .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
+                    .set(DSL.field("updated_by"), actorId)
+                    .where(DSL.field("id").eq(vehicleId))
+                    .and(DSL.field("version").eq(expectedVersion))
+                    .execute()
                 if (changed == 0) throw vehicleWriteFailure(connection, vehicleId)
                 upsertProfiles(connection, vehicleId, command, actorId)
             }
@@ -185,50 +233,72 @@ internal class AdminManagementService(
             throw AdminValidationException("已停用状态仅由导入流程在车辆缺失时设置")
         }
         inTransaction { connection ->
-            val changed = connection.prepareStatement(UPDATE_VEHICLE_STATUS).use { statement ->
-                statement.setString(1, status.name)
-                statement.setLong(2, actorId)
-                statement.setLong(3, vehicleId)
-                statement.setInt(4, expectedVersion)
-                statement.executeUpdate()
-            }
+            val changed = JooqConfiguration.dsl(connection).update(VEHICLES)
+                .set(DSL.field("status"), status.name)
+                .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
+                .set(DSL.field("updated_by"), actorId)
+                .where(DSL.field("id").eq(vehicleId))
+                .and(DSL.field("version").eq(expectedVersion))
+                .execute()
             if (changed == 0) throw vehicleWriteFailure(connection, vehicleId)
         }
         return getVehicleUnfiltered(vehicleId)
     }
 
     fun listUsers(limit: Int, offset: Int): List<AdminUserRecord> = dataSource.connection.use { connection ->
-        connection.prepareStatement(SELECT_USERS).use { statement ->
-            statement.setInt(1, limit.coerceIn(1, MAX_PAGE_SIZE))
-            statement.setInt(2, offset.coerceAtLeast(0))
-            statement.executeQuery().use { result ->
-                buildList {
-                    while (result.next()) add(result.toUserRecord())
-                }
+        JooqConfiguration.dsl(connection).select(
+            DSL.field("id", Long::class.java), DSL.field("username", String::class.java),
+            DSL.field("role", String::class.java), DSL.field("status", String::class.java),
+            DSL.field("version", Int::class.java), DSL.field("created_at", java.sql.Timestamp::class.java),
+            DSL.field("updated_at", java.sql.Timestamp::class.java), DSL.field("avatar_version", Long::class.java),
+            DSL.field("avatar_content", ByteArray::class.java), DSL.field("real_name", String::class.java),
+            DSL.field("schedule_access_enabled", Boolean::class.java), DSL.field("update_policy", String::class.java),
+            DSL.field("other_long_term_access_enabled", Boolean::class.java),
+            DSL.field("resident_remarks_access_enabled", Boolean::class.java),
+            DSL.field("wechat_work_order_access_enabled", Boolean::class.java),
+        ).from(USERS).orderBy(DSL.field("username"), DSL.field("id"))
+            .limit(limit.coerceIn(1, MAX_PAGE_SIZE)).offset(offset.coerceAtLeast(0)).fetch()
+            .map { record ->
+                val id = record.get(0, Long::class.java) ?: 0L
+                withEffectivePermissions(AdminUserRecord(
+                    id = id, username = record.get(1, String::class.java).orEmpty(),
+                    role = AdminRole.valueOf(record.get(2, String::class.java) ?: "USER"),
+                    status = AdminUserStatus.valueOf(record.get(3, String::class.java) ?: "ACTIVE"),
+                    version = record.get(4, Int::class.java) ?: 0,
+                    createdAt = record.get(5, java.sql.Timestamp::class.java)?.toInstant()?.toString(),
+                    updatedAt = record.get(6, java.sql.Timestamp::class.java)?.toInstant()?.toString(),
+                    avatarVersion = record.get(7, Long::class.java) ?: 0L,
+                    hasAvatar = record.get(8, ByteArray::class.java) != null,
+                    realName = record.get(9, String::class.java),
+                    scheduleAccessEnabled = record.get(10, Boolean::class.java) ?: false,
+                    updatePolicy = AdminUpdatePolicy.valueOf(record.get(11, String::class.java) ?: "OPTIONAL"),
+                    otherLongTermAccessEnabled = record.get(12, Boolean::class.java) ?: false,
+                    residentRemarksAccessEnabled = record.get(13, Boolean::class.java) ?: false,
+                    wechatWorkOrderAccessEnabled = record.get(14, Boolean::class.java) ?: false,
+                ), authorization.effectivePermissions(id))
             }
-        }
     }
 
     fun createUser(command: AdminUserCreateCommand, actorId: Long): AdminUserRecord {
         command.validate()
         val userId = try {
             dataSource.connection.use { connection ->
-                val isPrimaryAdministrator = connection.isPrimaryAdministrator(actorId)
-                connection.prepareStatement(INSERT_USER, Statement.RETURN_GENERATED_KEYS).use { statement ->
-                    statement.setString(1, command.username.trim())
-                    statement.setString(2, BCrypt.hashpw(command.password, BCrypt.gensalt()))
-                    statement.setString(3, command.role.name)
-                    statement.setNullableString(4, command.realName?.trimToNull()?.takeIf { isPrimaryAdministrator })
-                    statement.setBoolean(5, command.scheduleAccessEnabled && isPrimaryAdministrator)
-                    statement.setLong(6, actorId)
-                    statement.setLong(7, actorId)
-                    statement.executeUpdate()
-                    statement.generatedKeys.use { keys ->
-                        if (!keys.next()) error("创建账号后未返回标识")
-                        keys.getLong(1)
-                    }
-                }
+                val isPrimaryAdministrator = isPrimaryAdministrator(actorId)
+                JooqConfiguration.dsl(connection).insertInto(USERS)
+                    .columns(
+                        DSL.field("username"), DSL.field("password_hash"), DSL.field("role"),
+                        DSL.field("real_name"), DSL.field("schedule_access_enabled"),
+                        DSL.field("update_policy"), DSL.field("created_by"), DSL.field("updated_by"),
+                    )
+                    .values(
+                        command.username.trim(), BCrypt.hashpw(command.password, BCrypt.gensalt()),
+                        command.role.name, command.realName?.trimToNull()?.takeIf { isPrimaryAdministrator },
+                        command.scheduleAccessEnabled && isPrimaryAdministrator, "OPTIONAL", actorId, actorId,
+                    )
+                    .returning(DSL.field("id"))
+                    .fetchOne(0, Long::class.java) ?: error("创建账号后未返回标识")
             }
+
         } catch (exception: SQLException) {
             if (exception.sqlState == UNIQUE_VIOLATION) throw AdminValidationException("账号名称已存在")
             throw exception
@@ -256,12 +326,12 @@ internal class AdminManagementService(
                 com.jaydocoder.plateview.server.auth.AdminPrincipalMutationGuard.requireOtherEffectiveManager(connection, userId)
             }
             AdminUserProfilePolicy.requireModificationAllowed(
-                canManageOtherUserProfiles = connection.isPrimaryAdministrator(actorId),
+                canManageOtherUserProfiles = isPrimaryAdministrator(actorId),
                 profileChangeRequested = profileChangeRequested || scheduleAccessChangeRequested || updatePolicyChangeRequested || vehicleDataAccessChangeRequested,
             )
             AdminUserProfilePolicy.requireTargetModificationAllowed(
                 targetUsername = existing.username,
-                canManageOtherUserProfiles = connection.isPrimaryAdministrator(actorId),
+                canManageOtherUserProfiles = isPrimaryAdministrator(actorId),
                 modificationRequested = profileChangeRequested || scheduleAccessChangeRequested || updatePolicyChangeRequested || vehicleDataAccessChangeRequested || roleOrStatusChanged,
             )
             if (scheduleAccessChangeRequested && existing.username == "admin") {
@@ -274,12 +344,12 @@ internal class AdminManagementService(
                 throw AdminValidationException("admin账号的微信车单访问权限不能关闭")
             }
             command.username?.trim()?.let { username ->
-                connection.prepareStatement("SELECT 1 FROM users WHERE username = ? AND id <> ?").use { statement ->
-                    statement.setString(1, username)
-                    statement.setLong(2, userId)
-                    statement.executeQuery().use { result ->
-                        if (result.next()) throw AdminValidationException("账号名称已存在")
-                    }
+                val duplicate = JooqConfiguration.dsl(connection).selectOne()
+                    .from(USERS)
+                    .where(DSL.field("username").eq(username).and(DSL.field("id").ne(userId)))
+                    .fetchOne()
+                if (duplicate != null) {
+                    throw AdminValidationException("账号名称已存在")
                 }
             }
             if (userId == actorId && (command.role != AdminRole.ADMIN || command.status != AdminUserStatus.ACTIVE)) {
@@ -291,23 +361,47 @@ internal class AdminManagementService(
             ) {
                 throw AdminConflictException("至少保留一个启用的管理员账号")
             }
-            val changed = connection.prepareStatement(UPDATE_USER).use { statement ->
-                statement.setNullableString(1, command.username?.trim())
-                statement.setNullableString(2, command.password?.let { BCrypt.hashpw(it, BCrypt.gensalt()) })
-                statement.setNullableString(3, command.realName?.trim())
-                statement.setString(4, command.role.name)
-                statement.setString(5, command.status.name)
-                statement.setNullableBoolean(6, command.scheduleAccessEnabled)
-                statement.setNullableString(7, command.updatePolicy?.name)
-                statement.setNullableBoolean(8, command.otherLongTermAccessEnabled)
-                statement.setNullableBoolean(9, command.residentRemarksAccessEnabled)
-                statement.setNullableBoolean(10, command.wechatWorkOrderAccessEnabled)
-                statement.setBoolean(11, userInfoChanged)
-                statement.setLong(12, actorId)
-                statement.setLong(13, userId)
-                statement.setInt(14, expectedVersion)
-                statement.executeUpdate()
-            }
+            val changed = JooqConfiguration.dsl(connection)
+                .update(USERS)
+                .set(DSL.field("username", String::class.java), DSL.coalesce(DSL.inline(command.username?.trim()), DSL.field("username", String::class.java)))
+                .set(
+                    DSL.field("password_hash", String::class.java),
+                    DSL.coalesce(
+                        DSL.inline(command.password?.let { BCrypt.hashpw(it, BCrypt.gensalt()) }),
+                        DSL.field("password_hash", String::class.java),
+                    ),
+                )
+                .set(DSL.field("real_name", String::class.java), DSL.coalesce(DSL.inline(command.realName?.trim()), DSL.field("real_name", String::class.java)))
+                .set(DSL.field("role", String::class.java), command.role.name)
+                .set(DSL.field("status", String::class.java), command.status.name)
+                .set(
+                    DSL.field("schedule_access_enabled", Boolean::class.java),
+                    DSL.coalesce(DSL.inline(command.scheduleAccessEnabled), DSL.field("schedule_access_enabled", Boolean::class.java)),
+                )
+                .set(
+                    DSL.field("update_policy", String::class.java),
+                    DSL.coalesce(DSL.inline(command.updatePolicy?.name), DSL.field("update_policy", String::class.java)),
+                )
+                .set(
+                    DSL.field("other_long_term_access_enabled", Boolean::class.java),
+                    DSL.coalesce(DSL.inline(command.otherLongTermAccessEnabled), DSL.field("other_long_term_access_enabled", Boolean::class.java)),
+                )
+                .set(
+                    DSL.field("resident_remarks_access_enabled", Boolean::class.java),
+                    DSL.coalesce(DSL.inline(command.residentRemarksAccessEnabled), DSL.field("resident_remarks_access_enabled", Boolean::class.java)),
+                )
+                .set(
+                    DSL.field("wechat_work_order_access_enabled", Boolean::class.java),
+                    DSL.coalesce(DSL.inline(command.wechatWorkOrderAccessEnabled), DSL.field("wechat_work_order_access_enabled", Boolean::class.java)),
+                )
+                .set(
+                    DSL.field("auth_version", Long::class.java),
+                    DSL.field("auth_version", Long::class.java).plus(DSL.`when`(DSL.inline(userInfoChanged), 1).otherwise(0)),
+                )
+                .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).plus(1))
+                .set(DSL.field("updated_by", Long::class.java), actorId)
+                .where(DSL.field("id", Long::class.java).eq(userId).and(DSL.field("version", Int::class.java).eq(expectedVersion)))
+                .execute()
             if (changed == 0) throw AdminConflictException("账号已被其他管理员修改，请刷新后重试")
             if (userInfoChanged) connection.revokeUserSessions(userId)
         }
@@ -319,14 +413,22 @@ internal class AdminManagementService(
         expectedVersion.requireNonNegative("账号版本")
         inTransaction { connection ->
             connection.requirePrimaryAdministrator(actorId)
-            val changed = connection.prepareStatement(UPDATE_USER_AVATAR).use { statement ->
-                statement.setBytes(1, avatar.content)
-                statement.setString(2, avatar.contentType)
-                statement.setLong(3, actorId)
-                statement.setLong(4, userId)
-                statement.setInt(5, expectedVersion)
-                statement.executeUpdate()
-            }
+            val changed = JooqConfiguration.dsl(connection)
+                .update(USERS)
+                .set(DSL.field("avatar_content", ByteArray::class.java), avatar.content)
+                .set(DSL.field("avatar_content_type", String::class.java), avatar.contentType)
+                .set(
+                    DSL.field("avatar_version", Long::class.java),
+                    DSL.field("avatar_version", Long::class.java).plus(1),
+                )
+                .set(
+                    DSL.field("auth_version", Long::class.java),
+                    DSL.field("auth_version", Long::class.java).plus(1),
+                )
+                .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).plus(1))
+                .set(DSL.field("updated_by", Long::class.java), actorId)
+                .where(DSL.field("id", Long::class.java).eq(userId).and(DSL.field("version", Int::class.java).eq(expectedVersion)))
+                .execute()
             if (changed == 0) throw AdminConflictException("账号已被其他管理员修改，请刷新后重试")
             connection.revokeUserSessions(userId)
         }
@@ -338,12 +440,22 @@ internal class AdminManagementService(
         expectedVersion.requireNonNegative("账号版本")
         inTransaction { connection ->
             connection.requirePrimaryAdministrator(actorId)
-            val changed = connection.prepareStatement(DELETE_USER_AVATAR).use { statement ->
-                statement.setLong(1, actorId)
-                statement.setLong(2, userId)
-                statement.setInt(3, expectedVersion)
-                statement.executeUpdate()
-            }
+            val changed = JooqConfiguration.dsl(connection)
+                .update(USERS)
+                .setNull(DSL.field("avatar_content", ByteArray::class.java))
+                .setNull(DSL.field("avatar_content_type", String::class.java))
+                .set(
+                    DSL.field("avatar_version", Long::class.java),
+                    DSL.field("avatar_version", Long::class.java).plus(1),
+                )
+                .set(
+                    DSL.field("auth_version", Long::class.java),
+                    DSL.field("auth_version", Long::class.java).plus(1),
+                )
+                .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).plus(1))
+                .set(DSL.field("updated_by", Long::class.java), actorId)
+                .where(DSL.field("id", Long::class.java).eq(userId).and(DSL.field("version", Int::class.java).eq(expectedVersion)))
+                .execute()
             if (changed == 0) throw AdminConflictException("账号已被其他管理员修改，请刷新后重试")
             connection.revokeUserSessions(userId)
         }
@@ -351,41 +463,47 @@ internal class AdminManagementService(
     }
 
     fun userAvatar(userId: Long): AdminAvatarContent? = dataSource.connection.use { connection ->
-        connection.prepareStatement("SELECT avatar_content, avatar_content_type FROM users WHERE id = ?").use { statement ->
-            statement.setLong(1, userId.requirePositive("账号标识"))
-            statement.executeQuery().use { result ->
-                if (!result.next()) throw AdminResourceNotFoundException("账号不存在")
-                result.getBytes("avatar_content")?.let { AdminAvatarContent(it, result.getString("avatar_content_type")) }
-            }
-        }
+        val row = JooqConfiguration.dsl(connection).select(
+            DSL.field("avatar_content", ByteArray::class.java), DSL.field("avatar_content_type", String::class.java),
+        ).from(USERS).where(DSL.field("id").eq(userId.requirePositive("账号标识"))).fetchOne()
+            ?: throw AdminResourceNotFoundException("账号不存在")
+        row.get(0, ByteArray::class.java)?.let { AdminAvatarContent(it, row.get(1, String::class.java)) }
     }
 
     fun listImportBatches(limit: Int, offset: Int): List<AdminImportBatchSummary> = dataSource.connection.use { connection ->
-        connection.prepareStatement(SELECT_IMPORT_BATCHES).use { statement ->
-            statement.setInt(1, limit.coerceIn(1, MAX_PAGE_SIZE))
-            statement.setInt(2, offset.coerceAtLeast(0))
-            statement.executeQuery().use { result ->
-                buildList {
-                    while (result.next()) {
-                        add(
-                            AdminImportBatchSummary(
-                                id = result.getLong("id"),
-                                sourceFileName = result.getString("source_file_name"),
-                                status = result.getString("status"),
-                                totalRows = result.getInt("total_rows"),
-                                validRows = result.getInt("valid_rows"),
-                                duplicateRows = result.getInt("duplicate_rows"),
-                                errorRows = result.getInt("error_rows"),
-                                version = result.getInt("version"),
-                                createdAt = result.getTimestamp("created_at").toIsoString(),
-                                publishedAt = result.getTimestamp("published_at").toIsoString(),
-                                rollbackAt = result.getTimestamp("rollback_at").toIsoString(),
-                            ),
-                        )
-                    }
-                }
+        JooqConfiguration.dsl(connection)
+            .select(
+                DSL.field("id", Long::class.java),
+                DSL.field("source_file_name", String::class.java),
+                DSL.field("status", String::class.java),
+                DSL.field("total_rows", Int::class.java),
+                DSL.field("valid_rows", Int::class.java),
+                DSL.field("duplicate_rows", Int::class.java),
+                DSL.field("error_rows", Int::class.java),
+                DSL.field("version", Int::class.java),
+                DSL.field("created_at", java.sql.Timestamp::class.java),
+                DSL.field("published_at", java.sql.Timestamp::class.java),
+                DSL.field("rollback_at", java.sql.Timestamp::class.java),
+            )
+            .from(IMPORT_BATCHES)
+            .orderBy(DSL.field("created_at").desc(), DSL.field("id").desc())
+            .limit(limit.coerceIn(1, MAX_PAGE_SIZE)).offset(offset.coerceAtLeast(0))
+            .fetch()
+            .map { result ->
+                AdminImportBatchSummary(
+                    id = result.get("id", Long::class.java)!!,
+                    sourceFileName = result.get("source_file_name", String::class.java)!!,
+                    status = result.get("status", String::class.java)!!,
+                    totalRows = result.get("total_rows", Int::class.java) ?: 0,
+                    validRows = result.get("valid_rows", Int::class.java) ?: 0,
+                    duplicateRows = result.get("duplicate_rows", Int::class.java) ?: 0,
+                    errorRows = result.get("error_rows", Int::class.java) ?: 0,
+                    version = result.get("version", Int::class.java) ?: 0,
+                    createdAt = result.get("created_at", java.sql.Timestamp::class.java).toIsoString(),
+                    publishedAt = result.get("published_at", java.sql.Timestamp::class.java).toIsoString(),
+                    rollbackAt = result.get("rollback_at", java.sql.Timestamp::class.java).toIsoString(),
+                )
             }
-        }
     }
 
     fun listAuditEntries(filter: AdminAuditFilter, limit: Int, offset: Int): AdminAuditPage = dataSource.connection.use { connection ->
@@ -398,253 +516,301 @@ internal class AdminManagementService(
     }
 
     private fun getUser(userId: Long): AdminUserRecord = dataSource.connection.use { connection ->
-        connection.prepareStatement(SELECT_USER).use { statement ->
-            statement.setLong(1, userId)
-            statement.executeQuery().use { result ->
-                if (result.next()) result.toUserRecord() else throw AdminResourceNotFoundException("账号不存在")
-            }
-        }
+        val row = JooqConfiguration.dsl(connection)
+            .select(
+                DSL.field("id", Long::class.java),
+                DSL.field("username", String::class.java),
+                DSL.field("role", String::class.java),
+                DSL.field("status", String::class.java),
+                DSL.field("version", Int::class.java),
+                DSL.field("created_at", java.sql.Timestamp::class.java),
+                DSL.field("updated_at", java.sql.Timestamp::class.java),
+                DSL.field("avatar_version", Long::class.java),
+                DSL.field("avatar_content", ByteArray::class.java),
+                DSL.field("real_name", String::class.java),
+                DSL.field("schedule_access_enabled", Boolean::class.java),
+                DSL.field("update_policy", String::class.java),
+                DSL.field("other_long_term_access_enabled", Boolean::class.java),
+                DSL.field("resident_remarks_access_enabled", Boolean::class.java),
+                DSL.field("wechat_work_order_access_enabled", Boolean::class.java),
+            )
+            .from(USERS)
+            .where(DSL.field("id", Long::class.java).eq(userId))
+            .fetchOne() ?: throw AdminResourceNotFoundException("账号不存在")
+        withEffectivePermissions(row.toUserRecord(), authorization.effectivePermissions(row.get("id", Long::class.java)!!))
     }
 
     private fun upsertProfiles(connection: Connection, vehicleId: Long, command: AdminVehicleCommand, actorId: Long) {
+        val dsl = JooqConfiguration.dsl(connection)
         command.residentProfile?.let { profile ->
-            connection.prepareStatement(UPSERT_RESIDENT_PROFILE).use { statement ->
-                statement.setLong(1, vehicleId)
-                statement.setString(2, profile.ownerName.trim())
-                statement.setString(3, profile.identityCardNumber.trim())
-                statement.setNullableString(4, profile.contactPhone.trimToNull())
-                statement.setNullableString(5, profile.remarks.trimToNull())
-                statement.setLong(6, actorId)
-                statement.setLong(7, actorId)
-                statement.executeUpdate()
-            }
-            connection.prepareStatement(DELETE_LONG_TERM_PROFILE).use { statement ->
-                statement.setLong(1, vehicleId)
-                statement.executeUpdate()
-            }
+            val table = RESIDENT_PROFILES
+            dsl.insertInto(table)
+                .set(DSL.field("vehicle_id", Long::class.java), vehicleId)
+                .set(DSL.field("owner_name", String::class.java), profile.ownerName.trim())
+                .set(DSL.field("identity_card_number", String::class.java), profile.identityCardNumber.trim())
+                .set(DSL.field("contact_phone", String::class.java), profile.contactPhone.trimToNull())
+                .set(DSL.field("remarks", String::class.java), profile.remarks.trimToNull())
+                .set(DSL.field("created_by", Long::class.java), actorId)
+                .set(DSL.field("updated_by", Long::class.java), actorId)
+                .onConflict(DSL.field("vehicle_id"))
+                .doUpdate()
+                .set(DSL.field("owner_name", String::class.java), DSL.excluded(DSL.field("owner_name", String::class.java)))
+                .set(DSL.field("identity_card_number", String::class.java), DSL.excluded(DSL.field("identity_card_number", String::class.java)))
+                .set(DSL.field("contact_phone", String::class.java), DSL.excluded(DSL.field("contact_phone", String::class.java)))
+                .set(DSL.field("remarks", String::class.java), DSL.excluded(DSL.field("remarks", String::class.java)))
+                .set(DSL.field("version", Int::class.java), DSL.field("resident_profiles.version", Int::class.java).plus(1))
+                .set(DSL.field("updated_by", Long::class.java), DSL.excluded(DSL.field("updated_by", Long::class.java)))
+                .execute()
+            dsl.deleteFrom(LONG_TERM_PROFILES).where(DSL.field("vehicle_id").eq(vehicleId)).execute()
         }
         command.longTermProfile?.let { profile ->
-            connection.prepareStatement(UPSERT_LONG_TERM_PROFILE).use { statement ->
-                statement.setLong(1, vehicleId)
-                statement.setNullableString(2, profile.organizationName.trimToNull())
-                statement.setNullableString(3, profile.passHolder.trimToNull())
-                statement.setNullableString(4, profile.passageDetails.trimToNull())
-                statement.setNullableString(5, profile.remarks.trimToNull())
-                statement.setLong(6, actorId)
-                statement.setLong(7, actorId)
-                statement.executeUpdate()
-            }
-            connection.prepareStatement(DELETE_RESIDENT_PROFILE).use { statement ->
-                statement.setLong(1, vehicleId)
-                statement.executeUpdate()
-            }
+            val table = LONG_TERM_PROFILES
+            dsl.insertInto(table)
+                .set(DSL.field("vehicle_id", Long::class.java), vehicleId)
+                .set(DSL.field("organization_name", String::class.java), profile.organizationName.trimToNull())
+                .set(DSL.field("pass_holder", String::class.java), profile.passHolder.trimToNull())
+                .set(DSL.field("passage_details", String::class.java), profile.passageDetails.trimToNull())
+                .set(DSL.field("remarks", String::class.java), profile.remarks.trimToNull())
+                .set(DSL.field("created_by", Long::class.java), actorId)
+                .set(DSL.field("updated_by", Long::class.java), actorId)
+                .onConflict(DSL.field("vehicle_id"))
+                .doUpdate()
+                .set(DSL.field("organization_name", String::class.java), DSL.excluded(DSL.field("organization_name", String::class.java)))
+                .set(DSL.field("pass_holder", String::class.java), DSL.excluded(DSL.field("pass_holder", String::class.java)))
+                .set(DSL.field("passage_details", String::class.java), DSL.excluded(DSL.field("passage_details", String::class.java)))
+                .set(DSL.field("remarks", String::class.java), DSL.excluded(DSL.field("remarks", String::class.java)))
+                .set(DSL.field("version", Int::class.java), DSL.field("long_term_profiles.version", Int::class.java).plus(1))
+                .set(DSL.field("updated_by", Long::class.java), DSL.excluded(DSL.field("updated_by", Long::class.java)))
+                .execute()
+            dsl.deleteFrom(RESIDENT_PROFILES).where(DSL.field("vehicle_id").eq(vehicleId)).execute()
         }
     }
 
-    private fun vehicleWriteFailure(connection: Connection, vehicleId: Long): RuntimeException = connection.prepareStatement(
-        "SELECT 1 FROM vehicles WHERE id = ?",
-    ).use { statement ->
-        statement.setLong(1, vehicleId)
-        statement.executeQuery().use { result ->
-            if (result.next()) AdminConflictException("车辆已被其他管理员修改，请刷新后重试")
-            else AdminResourceNotFoundException("车辆不存在")
+    private fun vehicleWriteFailure(connection: Connection, vehicleId: Long): RuntimeException =
+        if (
+            JooqConfiguration.dsl(connection).selectOne().from(VEHICLES)
+                .where(DSL.field("id").eq(vehicleId)).fetchOne() != null
+        ) {
+            AdminConflictException("车辆已被其他管理员修改，请刷新后重试")
+        } else {
+            AdminResourceNotFoundException("车辆不存在")
         }
-    }
 
-    private fun <T> inTransaction(block: (Connection) -> T): T = dataSource.connection.use { connection ->
-        val originalAutoCommit = connection.autoCommit
-        connection.autoCommit = false
-        try {
-            block(connection).also { connection.commit() }
-        } catch (throwable: Throwable) {
-            connection.rollback()
-            throw throwable
-        } finally {
-            connection.autoCommit = originalAutoCommit
-        }
-    }
+    private fun <T> inTransaction(block: (Connection) -> T): T = JooqConfiguration.transaction(dataSource, block)
 
-    private fun ResultSet.toVehicleListItem(): AdminVehicleListItem = AdminVehicleListItem(
-        id = getLong("id"),
-        plateNumber = getString("plate_number"),
-        category = VehicleCategory.valueOf(getString("category")),
-        status = AdminVehicleStatus.valueOf(getString("status")),
-        version = getInt("version"),
-        vehicleType = getString("vehicle_type"),
+    private fun org.jooq.Record.toVehicleListItem(): AdminVehicleListItem = AdminVehicleListItem(
+        id = get("id", Long::class.java)!!,
+        plateNumber = get("plate_number", String::class.java)!!,
+        category = VehicleCategory.valueOf(get("category", String::class.java)!!),
+        status = AdminVehicleStatus.valueOf(get("status", String::class.java)!!),
+        version = get("version", Int::class.java)!!,
+        vehicleType = get("vehicle_type", String::class.java),
     )
 
-    private fun Connection.vehicleAccessScope(actorId: Long): VehicleAccessScope =
-        prepareStatement(
-            "SELECT username, role, other_long_term_access_enabled, resident_remarks_access_enabled FROM users WHERE id = ?",
-        ).use { statement ->
-            statement.setLong(1, actorId)
-            statement.executeQuery().use { result ->
-                check(result.next()) { "当前账号不存在" }
-                if (result.getString("username") == "admin" && result.getString("role") == "ADMIN") {
-                    VehicleAccessScope.fullAccess()
-                } else {
-                    VehicleAccessScope(
-                        otherLongTermAccessEnabled = result.getBoolean("other_long_term_access_enabled"),
-                        residentRemarksAccessEnabled = result.getBoolean("resident_remarks_access_enabled"),
-                    )
-                }
-            }
-        }
+    private fun Connection.vehicleAccessScope(actorId: Long): VehicleAccessScope {
+        val effective = authorization.effectivePermissions(actorId)
+        return VehicleAccessScope(
+            otherLongTermAccessEnabled = PermissionCode.VEHICLE_LONG_TERM_READ in effective,
+            residentRemarksAccessEnabled = PermissionCode.VEHICLE_RESIDENT_REMARKS_READ in effective,
+        )
+    }
 
-    private fun ResultSet.toVehicleRecord(): AdminVehicleRecord = AdminVehicleRecord(
-        id = getLong("id"),
-        plateNumber = getString("plate_number"),
-        normalizedPlate = getString("normalized_plate"),
-        category = VehicleCategory.valueOf(getString("category")),
-        status = AdminVehicleStatus.valueOf(getString("status")),
-        version = getInt("version"),
-        vehicleType = getString("vehicle_type"),
-        attributes = Json.parseToJsonElement(getString("attributes")).let { it as? JsonObject ?: JsonObject(emptyMap()) },
-        residentProfile = getObject("resident_profile_id")?.let {
+    private fun org.jooq.Record.toVehicleRecord(): AdminVehicleRecord = AdminVehicleRecord(
+        id = get("id", Long::class.java)!!,
+        plateNumber = get("plate_number", String::class.java)!!,
+        normalizedPlate = get("normalized_plate", String::class.java)!!,
+        category = VehicleCategory.valueOf(get("category", String::class.java)!!),
+        status = AdminVehicleStatus.valueOf(get("status", String::class.java)!!),
+        version = get("version", Int::class.java)!!,
+        vehicleType = get("vehicle_type", String::class.java),
+        attributes = Json.parseToJsonElement(get("attributes", String::class.java)!!).let { it as? JsonObject ?: JsonObject(emptyMap()) },
+        residentProfile = get("resident_profile_id", Long::class.java)?.let {
             AdminResidentProfile(
-                ownerName = getString("owner_name").orEmpty(),
-                identityCardNumber = getString("identity_card_number").orEmpty(),
-                contactPhone = getString("contact_phone"),
-                remarks = getString("resident_remarks"),
+                ownerName = get("owner_name", String::class.java).orEmpty(),
+                identityCardNumber = get("identity_card_number", String::class.java).orEmpty(),
+                contactPhone = get("contact_phone", String::class.java),
+                remarks = get("resident_remarks", String::class.java),
             )
         },
-        longTermProfile = getObject("long_term_profile_id")?.let {
+        longTermProfile = get("long_term_profile_id", Long::class.java)?.let {
             AdminLongTermProfile(
-                organizationName = getString("organization_name"),
-                passHolder = getString("pass_holder"),
-                passageDetails = getString("passage_details"),
-                remarks = getString("long_term_remarks"),
+                organizationName = get("organization_name", String::class.java),
+                passHolder = get("pass_holder", String::class.java),
+                passageDetails = get("passage_details", String::class.java),
+                remarks = get("long_term_remarks", String::class.java),
             )
         },
     )
 
-    private fun ResultSet.toUserRecord(): AdminUserRecord = AdminUserRecord(
-        id = getLong("id"),
-        username = getString("username"),
-        role = AdminRole.valueOf(getString("role")),
-        status = AdminUserStatus.valueOf(getString("status")),
-        version = getInt("version"),
-        createdAt = getTimestamp("created_at").toIsoString(),
-        updatedAt = getTimestamp("updated_at").toIsoString(),
-        avatarVersion = getLong("avatar_version"),
-        hasAvatar = getBytes("avatar_content") != null,
-        realName = getString("real_name"),
-        scheduleAccessEnabled = getBoolean("schedule_access_enabled"),
-        updatePolicy = AdminUpdatePolicy.valueOf(getString("update_policy")),
-        otherLongTermAccessEnabled = getBoolean("other_long_term_access_enabled"),
-        residentRemarksAccessEnabled = getBoolean("resident_remarks_access_enabled"),
-        wechatWorkOrderAccessEnabled = (getString("username") == "admin" && getString("role") == "ADMIN") || getBoolean("wechat_work_order_access_enabled"),
+    private fun org.jooq.Record.toUserRecord(): AdminUserRecord = AdminUserRecord(
+        id = get("id", Long::class.java)!!,
+        username = get("username", String::class.java)!!,
+        role = AdminRole.valueOf(get("role", String::class.java)!!),
+        status = AdminUserStatus.valueOf(get("status", String::class.java)!!),
+        version = get("version", Int::class.java)!!,
+        createdAt = get("created_at", java.sql.Timestamp::class.java).toIsoString(),
+        updatedAt = get("updated_at", java.sql.Timestamp::class.java).toIsoString(),
+        avatarVersion = get("avatar_version", Long::class.java) ?: 0L,
+        hasAvatar = get("avatar_content", ByteArray::class.java) != null,
+        realName = get("real_name", String::class.java),
+        scheduleAccessEnabled = get("schedule_access_enabled", Boolean::class.java) ?: false,
+        updatePolicy = AdminUpdatePolicy.valueOf(get("update_policy", String::class.java)!!),
+        otherLongTermAccessEnabled = get("other_long_term_access_enabled", Boolean::class.java) ?: false,
+        residentRemarksAccessEnabled = get("resident_remarks_access_enabled", Boolean::class.java) ?: false,
+        wechatWorkOrderAccessEnabled = (get("username", String::class.java) == "admin" && get("role", String::class.java) == "ADMIN") || (get("wechat_work_order_access_enabled", Boolean::class.java) ?: false),
     )
 
-    private fun Connection.findUserForUpdate(userId: Long): AdminUserRecord? = prepareStatement(
-        "SELECT id, username, role, status, version, created_at, updated_at, avatar_version, avatar_content, real_name, schedule_access_enabled, update_policy, other_long_term_access_enabled, resident_remarks_access_enabled, wechat_work_order_access_enabled FROM users WHERE id = ? FOR UPDATE",
-    ).use { statement ->
-        statement.setLong(1, userId)
-        statement.executeQuery().use { result -> if (result.next()) result.toUserRecord() else null }
-    }
+    private fun Connection.findUserForUpdate(userId: Long): AdminUserRecord? =
+        JooqConfiguration.dsl(this)
+            .select(
+                DSL.field("id", Long::class.java),
+                DSL.field("username", String::class.java),
+                DSL.field("role", String::class.java),
+                DSL.field("status", String::class.java),
+                DSL.field("version", Int::class.java),
+                DSL.field("created_at", java.sql.Timestamp::class.java),
+                DSL.field("updated_at", java.sql.Timestamp::class.java),
+                DSL.field("avatar_version", Long::class.java),
+                DSL.field("avatar_content", ByteArray::class.java),
+                DSL.field("real_name", String::class.java),
+                DSL.field("schedule_access_enabled", Boolean::class.java),
+                DSL.field("update_policy", String::class.java),
+                DSL.field("other_long_term_access_enabled", Boolean::class.java),
+                DSL.field("resident_remarks_access_enabled", Boolean::class.java),
+                DSL.field("wechat_work_order_access_enabled", Boolean::class.java),
+            )
+            .from(USERS)
+            .where(DSL.field("id", Long::class.java).eq(userId))
+            .forUpdate()
+            .fetchOne()
+            ?.toUserRecord()
 
-    private fun Connection.findVehicleCategoryForUpdate(vehicleId: Long): VehicleCategory? = prepareStatement(
-        "SELECT category FROM vehicles WHERE id = ? FOR UPDATE",
-    ).use { statement ->
-        statement.setLong(1, vehicleId)
-        statement.executeQuery().use { result ->
-            if (result.next()) VehicleCategory.valueOf(result.getString("category")) else null
-        }
-    }
+    private fun Connection.findVehicleCategoryForUpdate(vehicleId: Long): VehicleCategory? =
+        JooqConfiguration.dsl(this).select(DSL.field("category", String::class.java))
+            .from(VEHICLES)
+            .where(DSL.field("id").eq(vehicleId))
+            .forUpdate()
+            .fetchOne(0, String::class.java)
+            ?.let { VehicleCategory.valueOf(it) }
 
     private fun Connection.requirePrimaryAdministrator(actorId: Long) {
-        if (!isPrimaryAdministrator(actorId)) throw AdminPermissionException("仅admin账号可以修改其他账号的用户名、密码或头像")
+        if (!isPrimaryAdministrator(actorId)) throw AdminPermissionException("没有账号权限管理能力")
     }
 
     private fun Connection.revokeUserSessions(userId: Long) {
-        prepareStatement("UPDATE refresh_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL").use { statement ->
-            statement.setLong(1, userId)
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(this)
+            .update(REFRESH_SESSIONS)
+            .set(DSL.field("revoked_at"), DSL.currentTimestamp())
+            .where(DSL.field("user_id").eq(userId).and(DSL.field("revoked_at").isNull))
+            .execute()
     }
 
-    private fun Connection.activeAdministratorCount(): Int = prepareStatement(
-        "SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND status = 'ACTIVE'",
-    ).use { statement ->
-        statement.executeQuery().use { result -> result.next(); result.getInt(1) }
-    }
+    private fun Connection.activeAdministratorCount(): Int =
+        JooqConfiguration.dsl(this).selectCount()
+            .from(USERS)
+            .where(DSL.field("role").eq("ADMIN").and(DSL.field("status").eq("ACTIVE")))
+            .fetchOne(0, Int::class.java) ?: 0
 
-    private fun Connection.queryAuditEntries(filter: AdminAuditFilter, limit: Int, offset: Int): List<AdminAuditEntry> =
-        prepareStatement(AUDIT_SELECT_PREFIX + filter.whereClause() + " ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?").use { statement ->
-            var parameterIndex = statement.bindAuditFilter(filter)
-            statement.setInt(parameterIndex++, limit.coerceIn(1, MAX_PAGE_SIZE))
-            statement.setInt(parameterIndex, offset.coerceAtLeast(0))
-            statement.executeQuery().use { result ->
-                buildList {
-                    while (result.next()) add(result.toAuditEntry())
-                }
-            }
-        }
+    private fun Connection.queryAuditEntries(filter: AdminAuditFilter, limit: Int, offset: Int): List<AdminAuditEntry> {
+        val dsl = JooqConfiguration.dsl(this)
+        val audit = AUDIT_LOGS.`as`("a")
+        val users = USERS.`as`("u")
+        return dsl.select(
+                DSL.field("a.id", Long::class.java).`as`("id"),
+                DSL.field("u.username", String::class.java).`as`("username"),
+                DSL.field("a.action_type", String::class.java).`as`("action_type"),
+                DSL.field("a.target_type", String::class.java).`as`("target_type"),
+                DSL.field("a.target_id", Long::class.java).`as`("target_id"),
+                DSL.field("a.result_status", String::class.java).`as`("result_status"),
+                DSL.field("a.created_at", java.sql.Timestamp::class.java).`as`("created_at"),
+            )
+            .from(audit)
+            .leftJoin(users).on(DSL.field("u.id", Long::class.java).eq(DSL.field("a.actor_id", Long::class.java)))
+            .where(filter.auditCondition())
+            .orderBy(DSL.field("a.created_at").desc(), DSL.field("a.id").desc())
+            .limit(limit.coerceIn(1, MAX_PAGE_SIZE))
+            .offset(offset.coerceAtLeast(0))
+            .fetch()
+            .map { it.toAuditEntry() }
+    }
 
     private fun Connection.queryAuditSummary(filter: AdminAuditFilter): AdminAuditSummary =
-        prepareStatement(AUDIT_SUMMARY_PREFIX + filter.whereClause()).use { statement ->
-            statement.bindAuditFilter(filter)
-            statement.executeQuery().use { result ->
-                result.next()
+        JooqConfiguration.dsl(this).select(
+                DSL.count().`as`("total"),
+                DSL.count().filterWhere(DSL.field("a.result_status", String::class.java).eq("SUCCESS")).`as`("success_count"),
+                DSL.count().filterWhere(DSL.field("a.result_status", String::class.java).`in`("FAILURE", "DENIED")).`as`("abnormal_count"),
+                DSL.countDistinct(DSL.field("a.actor_id")).`as`("active_actor_count"),
+            )
+            .from(AUDIT_LOGS.`as`("a"))
+            .leftJoin(USERS.`as`("u")).on(DSL.field("u.id", Long::class.java).eq(DSL.field("a.actor_id", Long::class.java)))
+            .where(filter.auditCondition())
+            .fetchOne()
+            ?.let { result ->
                 AdminAuditSummary(
-                    total = result.getInt("total"),
-                    successCount = result.getInt("success_count"),
-                    abnormalCount = result.getInt("abnormal_count"),
-                    activeActorCount = result.getInt("active_actor_count"),
+                    total = result.get("total", Int::class.java) ?: 0,
+                    successCount = result.get("success_count", Int::class.java) ?: 0,
+                    abnormalCount = result.get("abnormal_count", Int::class.java) ?: 0,
+                    activeActorCount = result.get("active_actor_count", Int::class.java) ?: 0,
                 )
-            }
-        }
+            } ?: AdminAuditSummary(0, 0, 0, 0)
 
     private fun Connection.queryAuditActors(filter: AdminAuditFilter): List<AdminAuditActor> =
-        prepareStatement(AUDIT_ACTORS_PREFIX + filter.whereClause() + " AND a.actor_id IS NOT NULL GROUP BY a.actor_id, u.username ORDER BY u.username, a.actor_id").use { statement ->
-            statement.bindAuditFilter(filter)
-            statement.executeQuery().use { result ->
-                buildList {
-                    while (result.next()) add(AdminAuditActor(result.getLong("id"), result.getString("username")))
-                }
-            }
-        }
+        JooqConfiguration.dsl(this).select(
+                DSL.field("a.actor_id", Long::class.java).`as`("id"),
+                DSL.field("u.username", String::class.java).`as`("username"),
+            )
+            .from(AUDIT_LOGS.`as`("a"))
+            .leftJoin(USERS.`as`("u")).on(DSL.field("u.id", Long::class.java).eq(DSL.field("a.actor_id", Long::class.java)))
+            .where(filter.auditCondition())
+            .and(DSL.field("a.actor_id", Long::class.java).isNotNull)
+            .groupBy(DSL.field("a.actor_id"), DSL.field("u.username"))
+            .orderBy(DSL.field("u.username"), DSL.field("a.actor_id"))
+            .fetch()
+            .map { AdminAuditActor(it.get("id", Long::class.java)!!, it.get("username", String::class.java)) }
 
     private fun Connection.queryAuditActionTypes(filter: AdminAuditFilter): List<String> =
-        prepareStatement(AUDIT_ACTION_TYPES_PREFIX + filter.whereClause() + " GROUP BY a.action_type ORDER BY a.action_type").use { statement ->
-            statement.bindAuditFilter(filter)
-            statement.executeQuery().use { result -> buildList { while (result.next()) add(result.getString("action_type")) } }
-        }
+        JooqConfiguration.dsl(this).select(DSL.field("a.action_type", String::class.java))
+            .from(AUDIT_LOGS.`as`("a"))
+            .leftJoin(USERS.`as`("u")).on(DSL.field("u.id", Long::class.java).eq(DSL.field("a.actor_id", Long::class.java)))
+            .where(filter.auditCondition())
+            .groupBy(DSL.field("a.action_type"))
+            .orderBy(DSL.field("a.action_type"))
+            .fetch(0, String::class.java)
+            .filterNotNull()
 
-    private fun ResultSet.toAuditEntry(): AdminAuditEntry = AdminAuditEntry(
-        id = getLong("id"),
-        actorUsername = getString("username"),
-        actionType = getString("action_type"),
-        targetType = getString("target_type"),
-        targetId = getLongOrNull("target_id"),
-        resultStatus = getString("result_status"),
-        createdAt = getTimestamp("created_at").toIsoString().orEmpty(),
+    private fun org.jooq.Record.toAuditEntry(): AdminAuditEntry = AdminAuditEntry(
+        id = get("id", Long::class.java)!!,
+        actorUsername = get("username", String::class.java),
+        actionType = get("action_type", String::class.java)!!,
+        targetType = get("target_type", String::class.java)!!,
+        targetId = get("target_id", Long::class.java),
+        resultStatus = get("result_status", String::class.java)!!,
+        createdAt = get("created_at", java.sql.Timestamp::class.java).toIsoString().orEmpty(),
     )
 
-    private fun AdminAuditFilter.whereClause(): String = buildString {
-        append(" WHERE 1 = 1")
-        range.intervalLiteral?.let { append(" AND a.created_at >= now() - INTERVAL '$it'") }
-        if (actorId != null) append(" AND a.actor_id = ?")
-        if (actionType != null) append(" AND a.action_type = ?")
+    private fun AdminAuditFilter.auditCondition(): org.jooq.Condition {
+        var condition = DSL.noCondition()
+        range.intervalLiteral?.let { literal ->
+            condition = condition.and(
+                DSL.condition("a.created_at >= now() - INTERVAL '${literal.replace("'", "''")}'"),
+            )
+        }
+        actorId?.let { condition = condition.and(DSL.field("a.actor_id", Long::class.java).eq(it)) }
+        actionType?.let { condition = condition.and(DSL.field("a.action_type", String::class.java).eq(it)) }
         when (result) {
-            AdminAuditResult.SUCCESS -> append(" AND a.result_status = 'SUCCESS'")
-            AdminAuditResult.ABNORMAL -> append(" AND a.result_status IN ('FAILURE', 'DENIED')")
+            AdminAuditResult.SUCCESS -> condition = condition.and(DSL.field("a.result_status", String::class.java).eq("SUCCESS"))
+            AdminAuditResult.ABNORMAL -> condition = condition.and(DSL.field("a.result_status", String::class.java).`in`("FAILURE", "DENIED"))
             AdminAuditResult.ALL -> Unit
         }
-        if (keyword != null) {
-            append(" AND (u.username ILIKE ? ESCAPE '\\' OR a.action_type ILIKE ? ESCAPE '\\' OR a.target_type ILIKE ? ESCAPE '\\' OR CAST(a.target_id AS TEXT) ILIKE ? ESCAPE '\\')")
+        keyword?.let { raw ->
+            condition = condition.and(
+                DSL.field("u.username", String::class.java).containsIgnoreCase(raw)
+                    .or(DSL.field("a.action_type", String::class.java).containsIgnoreCase(raw))
+                    .or(DSL.field("a.target_type", String::class.java).containsIgnoreCase(raw))
+                    .or(DSL.field("CAST(a.target_id AS TEXT)", String::class.java).containsIgnoreCase(raw)),
+            )
         }
-    }
-
-    private fun java.sql.PreparedStatement.bindAuditFilter(filter: AdminAuditFilter): Int {
-        var parameterIndex = 1
-        filter.actorId?.let { setLong(parameterIndex++, it) }
-        filter.actionType?.let { setString(parameterIndex++, it) }
-        filter.keyword?.let { keyword ->
-            val pattern = "%${keyword.escapeLike()}%"
-            repeat(4) { setString(parameterIndex++, pattern) }
-        }
-        return parameterIndex
+        return condition
     }
 
     private fun SQLException.toAdminException(): RuntimeException = when (sqlState) {
@@ -656,171 +822,6 @@ internal class AdminManagementService(
         const val MAX_PAGE_SIZE = 200
         const val UNIQUE_VIOLATION = "23505"
 
-        const val SELECT_VEHICLES = """
-            SELECT id, plate_number, category, status, version, vehicle_type
-            FROM vehicles
-            WHERE (? IS NULL OR normalized_plate LIKE ?)
-              AND (? IS NULL OR status = ?)
-              AND (? OR category <> 'OTHER_LONG_TERM' OR status IN ('BLACKLISTED', 'STRICT_CHECK'))
-            ORDER BY CASE status WHEN 'ACTIVE' THEN 0 WHEN 'STRICT_CHECK' THEN 1 WHEN 'BLACKLISTED' THEN 2 WHEN 'INACTIVE' THEN 3 ELSE 4 END,
-                     normalized_plate, id
-            LIMIT ? OFFSET ?
-        """
-
-        const val COUNT_VEHICLES = """
-            SELECT COUNT(*)
-            FROM vehicles
-            WHERE (? IS NULL OR normalized_plate LIKE ?)
-              AND (? IS NULL OR status = ?)
-              AND (? OR category <> 'OTHER_LONG_TERM' OR status IN ('BLACKLISTED', 'STRICT_CHECK'))
-        """
-
-        const val SELECT_VEHICLE = """
-            SELECT v.id, v.plate_number, v.normalized_plate, v.category, v.status, v.version, v.vehicle_type,
-                   v.attributes::text AS attributes,
-                   rp.id AS resident_profile_id, rp.owner_name, rp.identity_card_number, rp.contact_phone,
-                   rp.remarks AS resident_remarks,
-                   lp.id AS long_term_profile_id, lp.organization_name, lp.pass_holder, lp.passage_details,
-                   lp.remarks AS long_term_remarks
-            FROM vehicles v
-            LEFT JOIN resident_profiles rp ON rp.vehicle_id = v.id
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.id = ?
-              AND (? OR v.category <> 'OTHER_LONG_TERM' OR v.status IN ('BLACKLISTED', 'STRICT_CHECK'))
-        """
-
-        const val SELECT_VEHICLE_UNFILTERED = """
-            SELECT v.id, v.plate_number, v.normalized_plate, v.category, v.status, v.version, v.vehicle_type,
-                   v.attributes::text AS attributes,
-                   rp.id AS resident_profile_id, rp.owner_name, rp.identity_card_number, rp.contact_phone,
-                   rp.remarks AS resident_remarks,
-                   lp.id AS long_term_profile_id, lp.organization_name, lp.pass_holder, lp.passage_details,
-                   lp.remarks AS long_term_remarks
-            FROM vehicles v
-            LEFT JOIN resident_profiles rp ON rp.vehicle_id = v.id
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.id = ?
-        """
-
-        const val INSERT_VEHICLE = """
-            INSERT INTO vehicles (
-                plate_number, normalized_plate, category, vehicle_type, status, attributes, created_by, updated_by
-            ) VALUES (?, ?, ?, ?, ?, CAST(? AS JSONB), ?, ?)
-        """
-
-        const val UPDATE_VEHICLE = """
-            UPDATE vehicles
-            SET plate_number = ?, normalized_plate = ?, category = ?, vehicle_type = ?,
-                attributes = CAST(? AS JSONB), version = version + 1, updated_by = ?
-            WHERE id = ? AND version = ?
-        """
-
-        const val UPDATE_VEHICLE_STATUS = """
-            UPDATE vehicles
-            SET status = ?, version = version + 1, updated_by = ?
-            WHERE id = ? AND version = ?
-        """
-
-        const val UPSERT_RESIDENT_PROFILE = """
-            INSERT INTO resident_profiles (
-                vehicle_id, owner_name, identity_card_number, contact_phone, remarks, created_by, updated_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (vehicle_id) DO UPDATE SET
-                owner_name = EXCLUDED.owner_name,
-                identity_card_number = EXCLUDED.identity_card_number,
-                contact_phone = EXCLUDED.contact_phone,
-                remarks = EXCLUDED.remarks,
-                version = resident_profiles.version + 1,
-                updated_by = EXCLUDED.updated_by
-        """
-
-        const val UPSERT_LONG_TERM_PROFILE = """
-            INSERT INTO long_term_profiles (
-                vehicle_id, organization_name, pass_holder, passage_details, remarks, created_by, updated_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (vehicle_id) DO UPDATE SET
-                organization_name = EXCLUDED.organization_name,
-                pass_holder = EXCLUDED.pass_holder,
-                passage_details = EXCLUDED.passage_details,
-                remarks = EXCLUDED.remarks,
-                version = long_term_profiles.version + 1,
-                updated_by = EXCLUDED.updated_by
-        """
-
-        const val DELETE_RESIDENT_PROFILE = "DELETE FROM resident_profiles WHERE vehicle_id = ?"
-        const val DELETE_LONG_TERM_PROFILE = "DELETE FROM long_term_profiles WHERE vehicle_id = ?"
-
-        const val SELECT_USERS = """
-            SELECT id, username, role, status, version, created_at, updated_at, avatar_version, avatar_content, real_name, schedule_access_enabled, update_policy, other_long_term_access_enabled, resident_remarks_access_enabled, wechat_work_order_access_enabled
-            FROM users
-            ORDER BY username, id
-            LIMIT ? OFFSET ?
-        """
-
-        const val SELECT_USER = """
-            SELECT id, username, role, status, version, created_at, updated_at, avatar_version, avatar_content, real_name, schedule_access_enabled, update_policy, other_long_term_access_enabled, resident_remarks_access_enabled, wechat_work_order_access_enabled
-            FROM users WHERE id = ?
-        """
-
-        const val INSERT_USER = """
-            INSERT INTO users (username, password_hash, role, real_name, schedule_access_enabled, update_policy, created_by, updated_by)
-            VALUES (?, ?, ?, ?, ?, 'OPTIONAL', ?, ?)
-        """
-
-        const val UPDATE_USER = """
-            UPDATE users
-            SET username = COALESCE(?, username), password_hash = COALESCE(?, password_hash), real_name = COALESCE(?, real_name),
-                role = ?, status = ?, schedule_access_enabled = COALESCE(?, schedule_access_enabled), update_policy = COALESCE(?, update_policy), other_long_term_access_enabled = COALESCE(?, other_long_term_access_enabled), resident_remarks_access_enabled = COALESCE(?, resident_remarks_access_enabled), wechat_work_order_access_enabled = COALESCE(?, wechat_work_order_access_enabled), auth_version = auth_version + CASE WHEN ? THEN 1 ELSE 0 END,
-                version = version + 1, updated_by = ?
-            WHERE id = ? AND version = ?
-        """
-
-        const val UPDATE_USER_AVATAR = """
-            UPDATE users SET avatar_content = ?, avatar_content_type = ?, avatar_version = avatar_version + 1,
-                auth_version = auth_version + 1, version = version + 1, updated_by = ?
-            WHERE id = ? AND version = ?
-        """
-
-        const val DELETE_USER_AVATAR = """
-            UPDATE users SET avatar_content = NULL, avatar_content_type = NULL, avatar_version = avatar_version + 1,
-                auth_version = auth_version + 1, version = version + 1, updated_by = ?
-            WHERE id = ? AND version = ?
-        """
-
-        const val SELECT_IMPORT_BATCHES = """
-            SELECT id, source_file_name, status, total_rows, valid_rows, duplicate_rows, error_rows,
-                   version, created_at, published_at, rollback_at
-            FROM import_batches
-            ORDER BY created_at DESC, id DESC
-            LIMIT ? OFFSET ?
-        """
-
-        const val AUDIT_SELECT_PREFIX = """
-            SELECT a.id, u.username, a.action_type, a.target_type, a.target_id, a.result_status, a.created_at
-            FROM audit_logs a
-            LEFT JOIN users u ON u.id = a.actor_id
-        """
-
-        const val AUDIT_SUMMARY_PREFIX = """
-            SELECT COUNT(*) AS total,
-                   COUNT(*) FILTER (WHERE a.result_status = 'SUCCESS') AS success_count,
-                   COUNT(*) FILTER (WHERE a.result_status IN ('FAILURE', 'DENIED')) AS abnormal_count,
-                   COUNT(DISTINCT a.actor_id) AS active_actor_count
-            FROM audit_logs a
-            LEFT JOIN users u ON u.id = a.actor_id
-        """
-
-        const val AUDIT_ACTORS_PREFIX = """
-            SELECT a.actor_id AS id, u.username
-            FROM audit_logs a
-            LEFT JOIN users u ON u.id = a.actor_id
-        """
-
-        const val AUDIT_ACTION_TYPES_PREFIX = """
-            SELECT a.action_type
-            FROM audit_logs a
-            LEFT JOIN users u ON u.id = a.actor_id
-        """
     }
 }
 
@@ -1002,6 +1003,16 @@ internal data class AdminUserRecord(
     val wechatWorkOrderAccessEnabled: Boolean = false,
 )
 
+internal fun withEffectivePermissions(
+    user: AdminUserRecord,
+    permissions: Set<com.jaydocoder.plateview.server.auth.PermissionCode>,
+): AdminUserRecord = user.copy(
+    scheduleAccessEnabled = com.jaydocoder.plateview.server.auth.PermissionCode.SCHEDULE_READ in permissions,
+    otherLongTermAccessEnabled = com.jaydocoder.plateview.server.auth.PermissionCode.VEHICLE_LONG_TERM_READ in permissions,
+    residentRemarksAccessEnabled = com.jaydocoder.plateview.server.auth.PermissionCode.VEHICLE_RESIDENT_REMARKS_READ in permissions,
+    wechatWorkOrderAccessEnabled = com.jaydocoder.plateview.server.auth.PermissionCode.WORKORDER_READ in permissions,
+)
+
 internal data class AdminAvatarContent(val content: ByteArray, val contentType: String)
 
 internal data class AdminImportBatchSummary(
@@ -1151,13 +1162,6 @@ private fun String.escapeLike(): String = replace("\\", "\\\\").replace("%", "\\
 private fun Int.requireNonNegative(name: String) = also { if (it < 0) throw AdminValidationException("${name}无效") }
 private fun Long.requirePositive(name: String) = also { if (it <= 0) throw AdminValidationException("${name}无效") }
 private fun java.sql.Timestamp?.toIsoString(): String? = this?.toInstant()?.toString()
-private fun ResultSet.getLongOrNull(column: String): Long? = getLong(column).takeUnless { wasNull() }
-private fun java.sql.PreparedStatement.setNullableString(index: Int, value: String?) {
-    if (value == null) setObject(index, null) else setString(index, value)
-}
-private fun java.sql.PreparedStatement.setNullableBoolean(index: Int, value: Boolean?) {
-    if (value == null) setObject(index, null) else setBoolean(index, value)
-}
 
 private val ALLOWED_ATTRIBUTE_KEYS = setOf(
     "vehicleUse",

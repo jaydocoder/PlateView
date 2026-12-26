@@ -1,10 +1,17 @@
 package com.jaydocoder.plateview.server.admin
 
-import com.jaydocoder.plateview.server.auth.requireAdministrator
+import com.jaydocoder.plateview.server.infrastructure.web.OPENAPI_SPEC_ID
+import io.github.smiley4.ktorswaggerui.dsl.routing.put as documentedPut
+import io.github.smiley4.ktorswaggerui.dsl.routing.post as documentedPost
+import io.github.smiley4.ktorswaggerui.dsl.routing.get as documentedGet
+import io.github.smiley4.ktorswaggerui.dsl.routing.delete as documentedDelete
+import com.jaydocoder.plateview.server.auth.requirePermission
 import com.jaydocoder.plateview.server.auth.receiveAvatarUpload
 import com.jaydocoder.plateview.server.infrastructure.database.AuditEvent
 import com.jaydocoder.plateview.server.infrastructure.database.AuditLogWriterKey
 import com.jaydocoder.plateview.server.infrastructure.database.DataSourceKey
+import com.jaydocoder.plateview.server.infrastructure.web.ApiErrorResponse
+import com.jaydocoder.plateview.server.infrastructure.web.requestContext
 import com.jaydocoder.plateview.server.auth.AuthorizationDeniedException
 import com.jaydocoder.plateview.server.auth.AuthorizationService
 import com.jaydocoder.plateview.server.auth.PermissionCode
@@ -17,7 +24,6 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.principal
-import io.ktor.server.plugins.callid.callId
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
@@ -37,17 +43,41 @@ internal fun Application.configureAdminManagementFeature() {
     routing {
         authenticate("access-token") {
             route("/admin") {
-                get("/dashboard-summary") {
-                    val actorId = call.requireAdministrator() ?: return@get
+                documentedGet("/dashboard-summary", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "dashboard-summary"
+                    description = "管理端工作台概览统计（车辆数、账号数、导入批次数）"
+                    tags = setOf("AdminManagement")
+                    response { code(HttpStatusCode.OK) { body<AdminDashboardSummaryResponse>() } }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_DASHBOARD_READ) ?: return@documentedGet
                     call.respond(service.dashboardSummary(actorId).toResponse())
                 }
                 route("/vehicles") {
-                    get("/creation-capabilities") {
-                        val actorId = call.requireAdministrator() ?: return@get
+                    documentedGet("/creation-capabilities", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "creation-capabilities"
+                        description = "读取当前管理员可创建的车辆类别能力"
+                        tags = setOf("AdminManagement")
+                        response { code(HttpStatusCode.OK) { body<AdminVehicleCreationCapabilitiesResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_VEHICLES_WRITE) ?: return@documentedGet
                         call.respond(service.vehicleCreationCapabilities(actorId).toResponse())
                     }
-                    get {
-                        val actorId = call.requireAdministrator() ?: return@get
+                    documentedGet({
+                        specId = OPENAPI_SPEC_ID
+                        summary = "查询管理端车辆列表"
+                        description = "按关键词与状态筛选车辆，分页返回"
+                        tags = setOf("AdminManagement")
+                        request {
+                            queryParameter<String>("keyword") { description = "车牌关键词（模糊匹配）" }
+                            queryParameter<String>("status") { description = "车辆状态筛选" }
+                            queryParameter<String>("limit") { description = "分页大小" }
+                            queryParameter<String>("offset") { description = "分页偏移" }
+                        }
+                        response { code(HttpStatusCode.OK) { body<AdminVehicleListResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_VEHICLES_READ) ?: return@documentedGet
                         val page = service.listVehicles(
                             actorId = actorId,
                             keyword = call.request.queryParameters["keyword"],
@@ -60,8 +90,17 @@ internal fun Application.configureAdminManagementFeature() {
                         call.auditAdmin(actorId, "VEHICLE_LIST", "VEHICLE", null)
                         call.respond(AdminVehicleListResponse(page.items.map(AdminVehicleListItem::toResponse), page.total))
                     }
-                    post {
-                        val actorId = call.requireAdministrator() ?: return@post
+                    documentedPost({
+                        specId = OPENAPI_SPEC_ID
+                        summary = "创建管理端车辆"
+                        description = "创建车辆档案及村民/长期车辆资料"
+                        tags = setOf("AdminManagement")
+                        request { body<AdminVehicleUpsertRequest>() }
+                        response {
+                            code(HttpStatusCode.Created) { body<AdminVehicleResponse>() }
+                        }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_VEHICLES_WRITE) ?: return@documentedPost
                         val vehicle = try {
                             service.createVehicle(call.receive<AdminVehicleUpsertRequest>().toCommand(), actorId)
                         } catch (exception: AdminValidationException) {
@@ -71,14 +110,33 @@ internal fun Application.configureAdminManagementFeature() {
                         call.auditAdmin(actorId, "VEHICLE_CREATE", "VEHICLE", vehicle.id)
                         call.respond(HttpStatusCode.Created, vehicle.toResponse())
                     }
-                    get("/{vehicleId}") {
-                        val actorId = call.requireAdministrator() ?: return@get
+                    documentedGet("/{vehicleId}", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "读取管理端车辆详情"
+                        tags = setOf("AdminManagement")
+                        request { pathParameter<String>("vehicleId") { description = "车辆标识" } }
+                        response {
+                            code(HttpStatusCode.OK) { body<AdminVehicleResponse>() }
+                            code(HttpStatusCode.NotFound) { description = "车辆不存在" }
+                        }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_VEHICLES_READ) ?: return@documentedGet
                         val vehicle = service.getVehicle(call.vehicleId(), actorId)
                         call.auditAdmin(actorId, "VEHICLE_VIEW", "VEHICLE", vehicle.id)
                         call.respond(vehicle.toResponse())
                     }
-                    put("/{vehicleId}") {
-                        val actorId = call.requireAdministrator() ?: return@put
+                    documentedPut("/{vehicleId}", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "更新管理端车辆"
+                        description = "乐观锁更新车辆档案；需带 If-Match-Version 请求头"
+                        tags = setOf("AdminManagement")
+                        request {
+                            pathParameter<String>("vehicleId") { description = "车辆标识" }
+                            body<AdminVehicleUpsertRequest>()
+                        }
+                        response { code(HttpStatusCode.OK) { body<AdminVehicleResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_VEHICLES_WRITE) ?: return@documentedPut
                         val vehicle = service.updateVehicle(
                             vehicleId = call.vehicleId(),
                             command = call.receive<AdminVehicleUpsertRequest>().toCommand(),
@@ -88,8 +146,18 @@ internal fun Application.configureAdminManagementFeature() {
                         call.auditAdmin(actorId, "VEHICLE_UPDATE", "VEHICLE", vehicle.id)
                         call.respond(vehicle.toResponse())
                     }
-                    post("/{vehicleId}/status") {
-                        val actorId = call.requireAdministrator() ?: return@post
+                    documentedPost("/{vehicleId}/status", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "更新车辆状态"
+                        description = "按状态更新车辆；需带 If-Match-Version 请求头"
+                        tags = setOf("AdminManagement")
+                        request {
+                            pathParameter<String>("vehicleId") { description = "车辆标识" }
+                            body<AdminVehicleStatusUpdateRequest>()
+                        }
+                        response { code(HttpStatusCode.OK) { body<AdminVehicleResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_VEHICLES_WRITE) ?: return@documentedPost
                         val status = call.receive<AdminVehicleStatusUpdateRequest>().toStatus()
                         val vehicle = service.updateVehicleStatus(
                             vehicleId = call.vehicleId(),
@@ -100,8 +168,15 @@ internal fun Application.configureAdminManagementFeature() {
                         call.auditAdmin(actorId, "VEHICLE_STATUS_${status.name}", "VEHICLE", vehicle.id)
                         call.respond(vehicle.toResponse())
                     }
-                    delete("/{vehicleId}") {
-                        val actorId = call.requireAdministrator() ?: return@delete
+                    documentedDelete("/{vehicleId}", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "将车辆标记为黑名单"
+                        description = "等价于把车辆状态更新为 BLACKLISTED"
+                        tags = setOf("AdminManagement")
+                        request { pathParameter<String>("vehicleId") { description = "车辆标识" } }
+                        response { code(HttpStatusCode.OK) { body<AdminVehicleResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_VEHICLES_WRITE) ?: return@documentedDelete
                         val vehicle = service.updateVehicleStatus(
                             vehicleId = call.vehicleId(),
                             status = AdminVehicleStatus.BLACKLISTED,
@@ -114,21 +189,47 @@ internal fun Application.configureAdminManagementFeature() {
                 }
 
                 route("/users") {
-                    get {
-                        val actorId = call.requireAdministrator() ?: return@get
-                        val canManageProfiles = service.isPrimaryAdministrator(actorId)
+                    documentedGet({
+                        specId = OPENAPI_SPEC_ID
+                        summary = "查询管理端账号列表"
+                        description = "返回账号列表，字段包含由有效权限投影的兼容布尔值"
+                        tags = setOf("AdminManagement")
+                        request {
+                            queryParameter<String>("limit") { description = "分页大小" }
+                            queryParameter<String>("offset") { description = "分页偏移" }
+                        }
+                        response { code(HttpStatusCode.OK) { body<AdminUserListResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_USERS_READ) ?: return@documentedGet
+                        val canManageProfiles = call.hasPermission(PermissionCode.ADMIN_USERS_MANAGE)
                         val users = service.listUsers(call.pageLimit(), call.pageOffset())
                         call.auditAdmin(actorId, "USER_LIST", "USER", null)
                         call.respond(AdminUserListResponse(users.map { it.toResponse(canManageProfiles) }))
                     }
-                    post {
-                        val actorId = call.requireAdministrator() ?: return@post
+                    documentedPost({
+                        specId = OPENAPI_SPEC_ID
+                        summary = "创建账号"
+                        tags = setOf("AdminManagement")
+                        request { body<AdminUserCreateRequest>() }
+                        response { code(HttpStatusCode.Created) { body<AdminUserResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_USERS_MANAGE) ?: return@documentedPost
                         val user = service.createUser(call.receive<AdminUserCreateRequest>().toCommand(), actorId)
                         call.auditAdmin(actorId, "USER_CREATE", "USER", user.id)
                         call.respond(HttpStatusCode.Created, user.toResponse(service.isPrimaryAdministrator(actorId)))
                     }
-                    put("/{userId}") {
-                        val actorId = call.requireAdministrator() ?: return@put
+                    documentedPut("/{userId}", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "更新账号"
+                        description = "乐观锁更新账号角色、状态、资料与数据访问开关；需带 If-Match-Version 请求头"
+                        tags = setOf("AdminManagement")
+                        request {
+                            pathParameter<String>("userId") { description = "账号标识" }
+                            body<AdminUserUpdateRequest>()
+                        }
+                        response { code(HttpStatusCode.OK) { body<AdminUserResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_USERS_MANAGE) ?: return@documentedPut
                         val command = call.receive<AdminUserUpdateRequest>()
                         val user = service.updateUser(
                             userId = call.userId(),
@@ -144,20 +245,55 @@ internal fun Application.configureAdminManagementFeature() {
                         )
                         call.respond(user.toResponse(service.isPrimaryAdministrator(actorId)))
                     }
-                    put("/{userId}/permissions/{permissionCode}") {
+                    documentedPut("/{userId}/permissions/{permissionCode}", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "设置用户权限覆盖"
+                        description = "为用户设置 ALLOW/DENY 权限覆盖，DENY 优先；权限变更会递增 auth_version 并使旧会话失效"
+                        tags = setOf("AdminManagement")
+                        request {
+                            pathParameter<String>("userId") { description = "账号标识" }
+                            pathParameter<String>("permissionCode") { description = "权限代码，如 schedule.read" }
+                            body<PermissionOverrideRequest>()
+                        }
+                        response { code(HttpStatusCode.NoContent) { description = "设置成功" } }
+                    }) {
                         val actorId = call.principalUserId()
                         val code = call.permissionCode()
                         val effect = call.receive<PermissionOverrideRequest>().toEffect()
-                        authorization.setUserOverride(actorId, call.userId(), code, effect, call.callId)
+                        authorization.setUserOverride(actorId, call.userId(), code, effect, call.requestContext().requestId)
                         call.respond(HttpStatusCode.NoContent)
                     }
-                    delete("/{userId}/permissions/{permissionCode}") {
+                    documentedDelete("/{userId}/permissions/{permissionCode}", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "删除用户权限覆盖"
+                        description = "移除用户的权限覆盖，回到角色继承"
+                        tags = setOf("AdminManagement")
+                        request {
+                            pathParameter<String>("userId") { description = "账号标识" }
+                            pathParameter<String>("permissionCode") { description = "权限代码" }
+                        }
+                        response { code(HttpStatusCode.NoContent) { description = "删除成功" } }
+                    }) {
                         val actorId = call.principalUserId()
-                        authorization.setUserOverride(actorId, call.userId(), call.permissionCode(), null, call.callId)
+                        authorization.setUserOverride(actorId, call.userId(), call.permissionCode(), null, call.requestContext().requestId)
                         call.respond(HttpStatusCode.NoContent)
                     }
-                    post("/{userId}/avatar") {
-                        val actorId = call.requireAdministrator() ?: return@post
+                    documentedPost("/{userId}/avatar", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "上传用户头像"
+                        description = "multipart/form-data 上传指定用户头像（字段名 avatar）"
+                        tags = setOf("AdminManagement")
+                        request {
+                            pathParameter<String>("userId") { description = "账号标识" }
+                            multipartBody {
+                                part("avatar", io.github.smiley4.ktorswaggerui.data.type<ByteArray>()) {
+                                    mediaTypes(io.ktor.http.ContentType.Image.Any)
+                                }
+                            }
+                        }
+                        response { code(HttpStatusCode.OK) { body<AdminUserResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_USERS_MANAGE) ?: return@documentedPost
                         val user = service.updateUserAvatar(
                             userId = call.userId(),
                             avatar = call.receiveAvatarUpload(),
@@ -167,14 +303,30 @@ internal fun Application.configureAdminManagementFeature() {
                         call.auditAdmin(actorId, "USER_AVATAR_UPDATE", "USER", user.id)
                         call.respond(user.toResponse(service.isPrimaryAdministrator(actorId)))
                     }
-                    post("/{userId}/avatar/delete") {
-                        val actorId = call.requireAdministrator() ?: return@post
+                    documentedPost("/{userId}/avatar/delete", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "删除用户头像"
+                        tags = setOf("AdminManagement")
+                        request { pathParameter<String>("userId") { description = "账号标识" } }
+                        response { code(HttpStatusCode.OK) { body<AdminUserResponse>() } }
+                    }) {
+                        val actorId = call.requirePermission(PermissionCode.ADMIN_USERS_MANAGE) ?: return@documentedPost
                         val user = service.deleteUserAvatar(call.userId(), call.expectedVersion(), actorId)
                         call.auditAdmin(actorId, "USER_AVATAR_DELETE", "USER", user.id)
                         call.respond(user.toResponse(service.isPrimaryAdministrator(actorId)))
                     }
-                    get("/{userId}/avatar") {
-                        call.requireAdministrator() ?: return@get
+                    documentedGet("/{userId}/avatar", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "读取用户头像"
+                        description = "返回指定用户头像二进制内容，未上传返回 404"
+                        tags = setOf("AdminManagement")
+                        request { pathParameter<String>("userId") { description = "账号标识" } }
+                        response {
+                            code(HttpStatusCode.OK) { description = "头像图片内容" }
+                            code(HttpStatusCode.NotFound) { description = "未上传头像" }
+                        }
+                    }) {
+                        call.requirePermission(PermissionCode.ADMIN_USERS_READ) ?: return@documentedGet
                         val avatar = service.userAvatar(call.userId())
                         if (avatar == null) {
                             call.respond(HttpStatusCode.NotFound)
@@ -185,15 +337,39 @@ internal fun Application.configureAdminManagementFeature() {
                     }
                 }
 
-                get("/imports") {
-                    val actorId = call.requireAdministrator() ?: return@get
+                documentedGet("/imports", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "查询导入批次列表"
+                    tags = setOf("AdminManagement")
+                    request {
+                        queryParameter<String>("limit") { description = "分页大小" }
+                        queryParameter<String>("offset") { description = "分页偏移" }
+                    }
+                    response { code(HttpStatusCode.OK) { body<AdminImportBatchListResponse>() } }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_IMPORTS_MANAGE) ?: return@documentedGet
                     val batches = service.listImportBatches(call.pageLimit(), call.pageOffset())
                     call.auditAdmin(actorId, "IMPORT_LIST", "IMPORT_BATCH", null)
                     call.respond(AdminImportBatchListResponse(batches.map(AdminImportBatchSummary::toResponse)))
                 }
 
-                get("/audit") {
-                    val actorId = call.requireAdministrator() ?: return@get
+                documentedGet("/audit", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "查询管理审计"
+                    description = "按时间范围、操作人、操作类型、结果与关键词筛选审计记录"
+                    tags = setOf("AdminManagement")
+                    request {
+                        queryParameter<String>("range") { description = "时间范围：24h/7d/30d/all" }
+                        queryParameter<String>("actorId") { description = "操作人账号标识" }
+                        queryParameter<String>("actionType") { description = "操作类型" }
+                        queryParameter<String>("result") { description = "结果状态：ALL/SUCCESS/ABNORMAL" }
+                        queryParameter<String>("keyword") { description = "关键词（用户名/操作类型/目标类型/目标标识）" }
+                        queryParameter<String>("limit") { description = "分页大小" }
+                        queryParameter<String>("offset") { description = "分页偏移" }
+                    }
+                    response { code(HttpStatusCode.OK) { body<AdminAuditListResponse>() } }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_AUDIT_READ) ?: return@documentedGet
                     val page = service.listAuditEntries(
                         filter = AdminAuditFilter(
                             range = AdminAuditRange.fromRequest(call.request.queryParameters["range"]),
@@ -221,6 +397,13 @@ internal fun Application.configureAdminManagementFeature() {
         }
     }
 }
+
+private fun ApplicationCall.principalId(): Long =
+    principal<io.ktor.server.auth.jwt.JWTPrincipal>()?.payload?.getClaim("userId")?.asLong()
+        ?: throw AuthorizationDeniedException(0, PermissionCode.ADMIN_DASHBOARD_READ)
+
+private fun ApplicationCall.hasPermission(code: PermissionCode): Boolean =
+    AuthorizationService(application.attributes[DataSourceKey]).hasPermission(principalId(), code)
 
 private fun ApplicationCall.vehicleId(): Long = parameters["vehicleId"]?.toLongOrNull()
     ?: throw AdminValidationException("车辆标识无效")
@@ -259,7 +442,7 @@ private fun ApplicationCall.auditAdmin(
             targetType = targetType,
             targetId = targetId,
             resultStatus = resultStatus,
-            requestId = callId,
+            requestId = requestContext().requestId,
             metadata = buildJsonObject { },
         ),
     )

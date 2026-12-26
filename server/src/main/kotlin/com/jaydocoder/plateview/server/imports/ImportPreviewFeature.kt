@@ -1,10 +1,15 @@
 package com.jaydocoder.plateview.server.imports
 
-import com.jaydocoder.plateview.server.auth.requireAdministrator
+import com.jaydocoder.plateview.server.infrastructure.web.OPENAPI_SPEC_ID
+import io.github.smiley4.ktorswaggerui.dsl.routing.post as documentedPost
+import io.github.smiley4.ktorswaggerui.dsl.routing.get as documentedGet
+import com.jaydocoder.plateview.server.auth.PermissionCode
+import com.jaydocoder.plateview.server.auth.requirePermission
 import com.jaydocoder.plateview.server.infrastructure.database.AuditEvent
 import com.jaydocoder.plateview.server.infrastructure.database.AuditLogWriterKey
 import com.jaydocoder.plateview.server.infrastructure.database.DataSourceKey
 import com.jaydocoder.plateview.server.infrastructure.web.ApiErrorResponse
+import com.jaydocoder.plateview.server.infrastructure.web.requestContext
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.MultiPartData
 import io.ktor.http.content.PartData
@@ -12,7 +17,6 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.auth.authenticate
-import io.ktor.server.plugins.callid.callId
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveMultipart
 import io.ktor.server.response.respond
@@ -34,24 +38,52 @@ internal fun Application.configureImportPreviewFeature() {
     routing {
         authenticate("access-token") {
             route("/admin/imports") {
-                post("/preview") {
-                    val actorId = call.requireAdministrator() ?: return@post
+                documentedPost("/preview", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "上传 Excel 生成导入预览"
+                    description = "multipart/form-data 上传 xlsx/xls 生成导入批次与预览结果"
+                    tags = setOf("ImportPreview")
+                    request {
+                        multipartBody {
+                            part("file", io.github.smiley4.ktorswaggerui.data.type<ByteArray>()) {
+                                mediaTypes(io.ktor.http.ContentType.Application.OctetStream)
+                            }
+                        }
+                    }
+                    response {
+                        code(HttpStatusCode.Created) { body<ImportBatchResponse>() }
+                        code(HttpStatusCode.BadRequest) { description = "文件缺失或格式不支持" }
+                    }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_IMPORTS_MANAGE) ?: return@documentedPost
                     val file = call.receiveMultipart().readExcelFile()
                     if (file == null) {
-                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("IMPORT_FILE_REQUIRED", "请上传Excel文件", call.callId))
-                        return@post
+                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("IMPORT_FILE_REQUIRED", "请上传Excel文件", call.requestContext().requestId))
+                        return@documentedPost
                     }
                     if (!file.name.isExcelFile()) {
-                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("IMPORT_FILE_INVALID", "仅支持xlsx或xls格式的Excel文件", call.callId))
-                        return@post
+                        call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("IMPORT_FILE_INVALID", "仅支持xlsx或xls格式的Excel文件", call.requestContext().requestId))
+                        return@documentedPost
                     }
                     val batch = service.preview(file.name, file.bytes, actorId)
                     call.auditImport(actorId, "IMPORT_PREVIEW", batch.id, batch.stats)
                     call.respond(HttpStatusCode.Created, batch.toResponse())
                 }
 
-                get("/{batchId}") {
-                    val actorId = call.requireAdministrator() ?: return@get
+                documentedGet("/{batchId}", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取导入批次详情"
+                    description = "按筛选条件分页返回批次行数据"
+                    tags = setOf("ImportPreview")
+                    request {
+                        pathParameter<String>("batchId") { description = "导入批次标识" }
+                        queryParameter<String>("limit") { description = "分页大小" }
+                        queryParameter<String>("offset") { description = "分页偏移" }
+                        queryParameter<String>("filter") { description = "行筛选条件：REVIEW/ALL/ERROR 等" }
+                    }
+                    response { code(HttpStatusCode.OK) { body<ImportBatchResponse>() } }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_IMPORTS_MANAGE) ?: return@documentedGet
                     val batchId = call.batchId()
                     val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_PAGE_SIZE
                     val offset = call.request.queryParameters["offset"]?.toIntOrNull() ?: 0
@@ -69,8 +101,18 @@ internal fun Application.configureImportPreviewFeature() {
                     call.respond(batch.toResponse())
                 }
 
-                get("/{batchId}/rows/{rowId}") {
-                    val actorId = call.requireAdministrator() ?: return@get
+                documentedGet("/{batchId}/rows/{rowId}", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取导入行详情"
+                    description = "返回单行的原始值、解析值、差异与处置"
+                    tags = setOf("ImportPreview")
+                    request {
+                        pathParameter<String>("batchId") { description = "导入批次标识" }
+                        pathParameter<String>("rowId") { description = "导入行标识" }
+                    }
+                    response { code(HttpStatusCode.OK) { body<ImportRowDetailResponse>() } }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_IMPORTS_MANAGE) ?: return@documentedGet
                     val batchId = call.batchId()
                     val rowId = call.parameters["rowId"]?.toLongOrNull()
                         ?: throw IllegalArgumentException("导入行标识无效")
@@ -79,8 +121,18 @@ internal fun Application.configureImportPreviewFeature() {
                     call.respond(detail.toResponse())
                 }
 
-                post("/{batchId}/rows/resolutions") {
-                    val actorId = call.requireAdministrator() ?: return@post
+                documentedPost("/{batchId}/rows/resolutions", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "提交导入行处置"
+                    description = "批量设置导入行的处置结果（接受/跳过等）"
+                    tags = setOf("ImportPreview")
+                    request {
+                        pathParameter<String>("batchId") { description = "导入批次标识" }
+                        body<ImportRowResolutionsRequest>()
+                    }
+                    response { code(HttpStatusCode.OK) { body<ImportBatchResponse>() } }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_IMPORTS_MANAGE) ?: return@documentedPost
                     val batchId = call.batchId()
                     val request = call.receive<ImportRowResolutionsRequest>()
                     val changes = request.rows.map { row ->
@@ -98,15 +150,29 @@ internal fun Application.configureImportPreviewFeature() {
                     call.respond(batch.toResponse())
                 }
 
-                post("/{batchId}/publish") {
-                    val actorId = call.requireAdministrator() ?: return@post
+                documentedPost("/{batchId}/publish", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "发布导入批次"
+                    description = "把可发布的导入行应用到车辆档案"
+                    tags = setOf("ImportPreview")
+                    request { pathParameter<String>("batchId") { description = "导入批次标识" } }
+                    response { code(HttpStatusCode.OK) { body<ImportBatchResponse>() } }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_IMPORTS_MANAGE) ?: return@documentedPost
                     val batch = service.publish(call.batchId(), actorId)
                     call.auditImport(actorId, "IMPORT_PUBLISH", batch.id, batch.stats)
                     call.respond(batch.toResponse())
                 }
 
-                post("/{batchId}/rollback") {
-                    val actorId = call.requireAdministrator() ?: return@post
+                documentedPost("/{batchId}/rollback", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "回滚导入批次"
+                    description = "回滚已发布的导入批次并恢复发布前数据"
+                    tags = setOf("ImportPreview")
+                    request { pathParameter<String>("batchId") { description = "导入批次标识" } }
+                    response { code(HttpStatusCode.OK) { body<ImportBatchResponse>() } }
+                }) {
+                    val actorId = call.requirePermission(PermissionCode.ADMIN_IMPORTS_MANAGE) ?: return@documentedPost
                     val batch = service.rollback(call.batchId(), actorId)
                     call.auditImport(actorId, "IMPORT_ROLLBACK", batch.id, batch.stats)
                     call.respond(batch.toResponse())
@@ -143,7 +209,7 @@ private fun ApplicationCall.auditImport(actorId: Long, action: String, batchId: 
             targetType = "IMPORT_BATCH",
             targetId = batchId,
             resultStatus = "SUCCESS",
-            requestId = callId,
+            requestId = requestContext().requestId,
             metadata = buildJsonObject {
                 put("totalRows", JsonPrimitive(stats.totalRows))
                 put("errorRows", JsonPrimitive(stats.errorRows))

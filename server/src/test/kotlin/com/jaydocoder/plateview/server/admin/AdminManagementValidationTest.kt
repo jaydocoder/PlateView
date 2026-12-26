@@ -243,4 +243,19 @@ class AdminManagementValidationTest {
         assertEquals(null, command.realName)
         assertEquals(false, command.scheduleAccessEnabled)
     }
+
+    @Test
+    fun `legacy user flags derive from effective permissions`() {
+        val projected = withEffectivePermissions(
+            AdminUserRecord(
+                id = 1, username = "user", role = AdminRole.USER, status = AdminUserStatus.ACTIVE,
+                version = 1, createdAt = null, updatedAt = null, avatarVersion = 0, hasAvatar = false,
+                realName = null, scheduleAccessEnabled = false, otherLongTermAccessEnabled = false,
+                residentRemarksAccessEnabled = false, wechatWorkOrderAccessEnabled = false,
+            ),
+            setOf(com.jaydocoder.plateview.server.auth.PermissionCode.SCHEDULE_READ),
+        )
+        assertEquals(true, projected.scheduleAccessEnabled)
+        assertEquals(false, projected.otherLongTermAccessEnabled)
+    }
 }

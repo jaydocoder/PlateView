@@ -1,8 +1,16 @@
 package com.jaydocoder.plateview.server.imports
 
+import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
+import com.jaydocoder.plateview.server.jooq.tables.ImportBatches.IMPORT_BATCHES
+import com.jaydocoder.plateview.server.jooq.tables.ImportEffects.IMPORT_EFFECTS
+import com.jaydocoder.plateview.server.jooq.tables.ImportRows.IMPORT_ROWS
+import com.jaydocoder.plateview.server.jooq.tables.LongTermProfiles.LONG_TERM_PROFILES
+import com.jaydocoder.plateview.server.jooq.tables.ResidentProfiles.RESIDENT_PROFILES
+import com.jaydocoder.plateview.server.jooq.tables.Vehicles.VEHICLES
 import java.security.MessageDigest
 import java.sql.Connection
-import java.sql.ResultSet
+import java.sql.Timestamp
+import java.time.Instant
 import javax.sql.DataSource
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -13,6 +21,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.jooq.Record
+import org.jooq.impl.DSL
 
 internal class ImportWorkflowService(
     private val dataSource: DataSource,
@@ -68,12 +78,11 @@ internal class ImportWorkflowService(
             ensureStatus(lockBatch(connection, batchId), "VALIDATED")
             changes.forEach { change ->
                 validateResolution(lockRow(connection, batchId, change.rowId), change.resolution)
-                connection.prepareStatement("UPDATE import_rows SET resolution = ?, updated_by = ? WHERE id = ?").use { statement ->
-                    statement.setString(1, change.resolution.name)
-                    statement.setLong(2, actorId)
-                    statement.setLong(3, change.rowId)
-                    statement.executeUpdate()
-                }
+                JooqConfiguration.dsl(connection).update(IMPORT_ROWS)
+                    .set(DSL.field("resolution", String::class.java), change.resolution.name)
+                    .set(DSL.field("updated_by", Long::class.java), actorId)
+                    .where(DSL.field("id").eq(change.rowId))
+                    .execute()
             }
         }
         return getBatch(batchId, MAX_PAGE_SIZE, 0)
@@ -97,24 +106,22 @@ internal class ImportWorkflowService(
                     ImportPlannedAction.REACTIVATE -> publishReactivate(connection, batchId, row, actorId)
                     ImportPlannedAction.SKIP, ImportPlannedAction.NONE -> throw ImportWorkflowConflictException("IMPORT_ROW_NOT_PUBLISHABLE", "导入行不允许发布")
                 }
-                connection.prepareStatement(
-                    "UPDATE import_rows SET result_status = 'PUBLISHED', published_vehicle_id = ?, vehicle_id = ?, updated_by = ? WHERE id = ?",
-                ).use { statement ->
-                    statement.setLong(1, vehicleId)
-                    statement.setLong(2, vehicleId)
-                    statement.setLong(3, actorId)
-                    statement.setLong(4, row.id)
-                    statement.executeUpdate()
-                }
+                JooqConfiguration.dsl(connection).update(IMPORT_ROWS)
+                    .set(DSL.field("result_status", String::class.java), "PUBLISHED")
+                    .set(DSL.field("published_vehicle_id", Long::class.java), vehicleId)
+                    .set(DSL.field("vehicle_id", Long::class.java), vehicleId)
+                    .set(DSL.field("updated_by", Long::class.java), actorId)
+                    .where(DSL.field("id").eq(row.id))
+                    .execute()
             }
-            connection.prepareStatement(
-                "UPDATE import_batches SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP, published_by = ?, updated_by = ?, version = version + 1 WHERE id = ?",
-            ).use { statement ->
-                statement.setLong(1, actorId)
-                statement.setLong(2, actorId)
-                statement.setLong(3, batchId)
-                statement.executeUpdate()
-            }
+            JooqConfiguration.dsl(connection).update(IMPORT_BATCHES)
+                .set(DSL.field("status", String::class.java), "PUBLISHED")
+                .set(DSL.field("published_at", java.sql.Timestamp::class.java), java.sql.Timestamp.from(Instant.now()))
+                .set(DSL.field("published_by", Long::class.java), actorId)
+                .set(DSL.field("updated_by", Long::class.java), actorId)
+                .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
+                .where(DSL.field("id").eq(batchId))
+                .execute()
         }
         return getBatch(batchId, MAX_PAGE_SIZE, 0)
     }
@@ -126,14 +133,14 @@ internal class ImportWorkflowService(
             if (effects.isEmpty()) throw ImportWorkflowConflictException("IMPORT_ROLLBACK_UNAVAILABLE", "当前批次没有可回滚的数据")
             effects.forEach { effect -> validateRollbackEffect(connection, batchId, effect) }
             effects.forEach { effect -> rollbackEffect(connection, effect, actorId) }
-            connection.prepareStatement(
-                "UPDATE import_batches SET status = 'ROLLED_BACK', rollback_at = CURRENT_TIMESTAMP, rollback_by = ?, updated_by = ?, version = version + 1 WHERE id = ?",
-            ).use { statement ->
-                statement.setLong(1, actorId)
-                statement.setLong(2, actorId)
-                statement.setLong(3, batchId)
-                statement.executeUpdate()
-            }
+            JooqConfiguration.dsl(connection).update(IMPORT_BATCHES)
+                .set(DSL.field("status", String::class.java), "ROLLED_BACK")
+                .set(DSL.field("rollback_at", java.sql.Timestamp::class.java), java.sql.Timestamp.from(Instant.now()))
+                .set(DSL.field("rollback_by", Long::class.java), actorId)
+                .set(DSL.field("updated_by", Long::class.java), actorId)
+                .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
+                .where(DSL.field("id").eq(batchId))
+                .execute()
         }
         return getBatch(batchId, MAX_PAGE_SIZE, 0)
     }
@@ -243,51 +250,37 @@ internal class ImportWorkflowService(
         checksum: String,
         stats: ImportBatchStats,
         actorId: Long,
-    ): Long = connection.prepareStatement(
-        """
-        INSERT INTO import_batches (
-            source_file_name, source_checksum, status, total_rows, valid_rows, duplicate_rows, error_rows, created_by, updated_by
-        ) VALUES (?, ?, 'VALIDATED', ?, ?, ?, ?, ?, ?)
-        RETURNING id
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setString(1, fileName.take(255))
-        statement.setString(2, checksum)
-        statement.setInt(3, stats.totalRows)
-        statement.setInt(4, stats.newRows)
-        statement.setInt(5, stats.duplicateRows)
-        statement.setInt(6, stats.errorRows)
-        statement.setLong(7, actorId)
-        statement.setLong(8, actorId)
-        statement.executeQuery().use { result -> result.next(); result.getLong(1) }
-    }
+    ): Long = JooqConfiguration.dsl(connection).insertInto(IMPORT_BATCHES)
+        .set(DSL.field("source_file_name", String::class.java), fileName.take(255))
+        .set(DSL.field("source_checksum", String::class.java), checksum)
+        .set(DSL.field("status", String::class.java), "VALIDATED")
+        .set(DSL.field("total_rows", Int::class.java), stats.totalRows)
+        .set(DSL.field("valid_rows", Int::class.java), stats.newRows)
+        .set(DSL.field("duplicate_rows", Int::class.java), stats.duplicateRows)
+        .set(DSL.field("error_rows", Int::class.java), stats.errorRows)
+        .set(DSL.field("created_by", Long::class.java), actorId)
+        .set(DSL.field("updated_by", Long::class.java), actorId)
+        .returning(DSL.field("id"))
+        .fetchOne(0, Long::class.java)!!
 
-    private fun insertRow(connection: Connection, batchId: Long, row: ParsedImportRow, actorId: Long): Long = connection.prepareStatement(
-        """
-        INSERT INTO import_rows (
-            import_batch_id, source_sheet_name, source_row_number, source_item_index,
-            raw_values, parsed_values, result_status, planned_action, resolution,
-            error_message, warning_message, before_values, created_by, updated_by
-        ) VALUES (?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), ?, ?, ?, ?, ?, CAST(? AS JSONB), ?, ?)
-        RETURNING id
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.setString(2, row.sourceSheetName)
-        statement.setInt(3, row.sourceRowNumber)
-        statement.setInt(4, row.sourceItemIndex)
-        statement.setString(5, Json.encodeToString(row.rawValues))
-        statement.setString(6, Json.encodeToString(row.vehicle.toJson()))
-        statement.setString(7, row.resultStatus.name)
-        statement.setString(8, row.plannedAction.name)
-        statement.setString(9, row.resolution.name)
-        statement.setString(10, row.errorMessage)
-        statement.setString(11, row.warningMessage)
-        statement.setString(12, row.beforeValues?.let { Json.encodeToString(it) })
-        statement.setLong(13, actorId)
-        statement.setLong(14, actorId)
-        statement.executeQuery().use { result -> result.next(); result.getLong(1) }
-    }
+    private fun insertRow(connection: Connection, batchId: Long, row: ParsedImportRow, actorId: Long): Long = JooqConfiguration.dsl(connection)
+        .insertInto(IMPORT_ROWS)
+        .set(DSL.field("import_batch_id", Long::class.java), batchId)
+        .set(DSL.field("source_sheet_name", String::class.java), row.sourceSheetName)
+        .set(DSL.field("source_row_number", Int::class.java), row.sourceRowNumber)
+        .set(DSL.field("source_item_index", Int::class.java), row.sourceItemIndex)
+        .set(JSONB_COLUMN("raw_values"), jsonb(Json.encodeToString(row.rawValues)))
+        .set(JSONB_COLUMN("parsed_values"), jsonb(Json.encodeToString(row.vehicle.toJson())))
+        .set(DSL.field("result_status", String::class.java), row.resultStatus.name)
+        .set(DSL.field("planned_action", String::class.java), row.plannedAction.name)
+        .set(DSL.field("resolution", String::class.java), row.resolution.name)
+        .set(DSL.field("error_message", String::class.java), row.errorMessage)
+        .set(DSL.field("warning_message", String::class.java), row.warningMessage)
+        .set(JSONB_COLUMN("before_values"), jsonb(row.beforeValues?.let { Json.encodeToString(it) }))
+        .set(DSL.field("created_by", Long::class.java), actorId)
+        .set(DSL.field("updated_by", Long::class.java), actorId)
+        .returning(DSL.field("id"))
+        .fetchOne(0, Long::class.java)!!
 
     private fun readRows(
         connection: Connection,
@@ -295,68 +288,80 @@ internal class ImportWorkflowService(
         limit: Int,
         offset: Int,
         filter: ImportRowFilter,
-    ): List<ImportRowView> = connection.prepareStatement(
-        """
-        SELECT id, source_sheet_name, source_row_number, source_item_index, parsed_values::text,
-               result_status, planned_action, resolution, error_message, warning_message
-        FROM import_rows
-        WHERE import_batch_id = ? AND ${filter.sqlCondition}
-        ORDER BY CASE WHEN resolution = 'PENDING' THEN 0 ELSE 1 END,
-                 CASE WHEN source_sheet_name = '$SYSTEM_DIFF_SOURCE' THEN 1 ELSE 0 END,
-                 source_sheet_name, source_row_number, source_item_index, id
-        LIMIT ? OFFSET ?
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.setInt(2, limit)
-        statement.setInt(3, offset)
-        statement.executeQuery().use { result -> buildList { while (result.next()) add(result.toRowView()) } }
-    }
+    ): List<ImportRowView> = JooqConfiguration.dsl(connection).select(
+        DSL.field("id", Long::class.java),
+        DSL.field("source_sheet_name", String::class.java),
+        DSL.field("source_row_number", Int::class.java),
+        DSL.field("source_item_index", Int::class.java),
+        DSL.field("parsed_values::text", String::class.java),
+        DSL.field("result_status", String::class.java),
+        DSL.field("planned_action", String::class.java),
+        DSL.field("resolution", String::class.java),
+        DSL.field("error_message", String::class.java),
+        DSL.field("warning_message", String::class.java),
+    ).from(IMPORT_ROWS)
+        .where(DSL.field("import_batch_id").eq(batchId))
+        .and(filter.jooqCondition())
+        .orderBy(
+            DSL.field("CASE WHEN resolution = 'PENDING' THEN 0 ELSE 1 END"),
+            DSL.field("CASE WHEN source_sheet_name = '$SYSTEM_DIFF_SOURCE' THEN 1 ELSE 0 END"),
+            DSL.field("source_sheet_name"),
+            DSL.field("source_row_number"),
+            DSL.field("source_item_index"),
+            DSL.field("id"),
+        )
+        .limit(limit).offset(offset)
+        .fetch { it.toRowView() }
 
-    private fun countRows(connection: Connection, batchId: Long, filter: ImportRowFilter): Int = connection.prepareStatement(
-        "SELECT COUNT(*) FROM import_rows WHERE import_batch_id = ? AND ${filter.sqlCondition}",
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.executeQuery().use { result -> result.next(); result.getInt(1) }
-    }
+    private fun countRows(connection: Connection, batchId: Long, filter: ImportRowFilter): Int =
+        JooqConfiguration.dsl(connection).selectCount().from(IMPORT_ROWS)
+            .where(DSL.field("import_batch_id").eq(batchId))
+            .and(filter.jooqCondition())
+            .fetchOne(0, Int::class.java) ?: 0
 
-    private fun countPendingReviewRows(connection: Connection, batchId: Long): Int = connection.prepareStatement(
-        "SELECT COUNT(*) FROM import_rows WHERE import_batch_id = ? AND resolution = 'PENDING'",
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.executeQuery().use { result -> result.next(); result.getInt(1) }
-    }
+    private fun countPendingReviewRows(connection: Connection, batchId: Long): Int =
+        JooqConfiguration.dsl(connection).selectCount().from(IMPORT_ROWS)
+            .where(DSL.field("import_batch_id").eq(batchId))
+            .and(DSL.field("resolution").eq("PENDING"))
+            .fetchOne(0, Int::class.java) ?: 0
 
-    private fun readRowDetail(connection: Connection, batchId: Long, rowId: Long): ImportRowDetailView? = connection.prepareStatement(
-        """
-        SELECT id, source_sheet_name, source_row_number, source_item_index, raw_values::text, parsed_values::text,
-               before_values::text, result_status, planned_action, resolution, error_message, warning_message
-        FROM import_rows WHERE import_batch_id = ? AND id = ?
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.setLong(2, rowId)
-        statement.executeQuery().use { result ->
-            if (!result.next()) return@use null
-            val vehicle = ParsedVehicle.fromJson(result.getString("parsed_values"))
-            val row = result.toRowView()
-            val action = ImportPlannedAction.valueOf(row.plannedAction)
-            val beforeValues = result.getString("before_values")
-                ?.let { Json.parseToJsonElement(it).jsonObject }
-                ?: JsonObject(emptyMap())
-            val afterValues = vehicle.toComparisonValues(
-                status = if (action == ImportPlannedAction.DEACTIVATE) "INACTIVE" else "ACTIVE",
-            )
-            ImportRowDetailView(
-                row = row,
-                sections = buildDiffSections(beforeValues, afterValues),
-                sourceValues = Json.parseToJsonElement(result.getString("raw_values")).jsonObject
-                    .entries
-                    .sortedBy { it.key }
-                    .mapNotNull { (label, value) -> value.jsonPrimitive.content.takeIf(String::isNotBlank)?.let { ImportSourceValue(label, it) } },
-            )
-        }
-    }
+    private fun readRowDetail(connection: Connection, batchId: Long, rowId: Long): ImportRowDetailView? =
+        JooqConfiguration.dsl(connection).select(
+            DSL.field("id", Long::class.java),
+            DSL.field("source_sheet_name", String::class.java),
+            DSL.field("source_row_number", Int::class.java),
+            DSL.field("source_item_index", Int::class.java),
+            DSL.field("parsed_values::text", String::class.java),
+            DSL.field("result_status", String::class.java),
+            DSL.field("planned_action", String::class.java),
+            DSL.field("resolution", String::class.java),
+            DSL.field("error_message", String::class.java),
+            DSL.field("warning_message", String::class.java),
+            DSL.field("raw_values::text", String::class.java),
+            DSL.field("before_values::text", String::class.java),
+        ).from(IMPORT_ROWS)
+            .where(DSL.field("import_batch_id").eq(batchId))
+            .and(DSL.field("id").eq(rowId))
+            .fetchOne()
+            ?.let { record ->
+                val vehicle = ParsedVehicle.fromJson(record.get(4, String::class.java))
+                val row = record.toRowView(offset = 0)
+                val action = ImportPlannedAction.valueOf(row.plannedAction)
+                val beforeValues = record.get(11, String::class.java)
+                    ?.let { Json.parseToJsonElement(it).jsonObject }
+                    ?: JsonObject(emptyMap())
+                val afterValues = vehicle.toComparisonValues(
+                    status = if (action == ImportPlannedAction.DEACTIVATE) "INACTIVE" else "ACTIVE",
+                )
+                ImportRowDetailView(
+                    row = row,
+                    sections = buildDiffSections(beforeValues, afterValues),
+                    sourceValues = Json.parseToJsonElement(record.get(10, String::class.java)).jsonObject
+                        .entries
+                        .sortedBy { it.key }
+                        .mapNotNull { (label, value) -> value.jsonPrimitive.content.takeIf(String::isNotBlank)?.let { ImportSourceValue(label, it) } },
+                )
+            }
 
     private fun buildDiffSections(before: JsonObject, after: JsonObject): List<ImportDiffSection> = buildList {
         addSection("车辆信息", before, after, VEHICLE_FIELDS)
@@ -393,60 +398,62 @@ internal class ImportWorkflowService(
         if (differences.isNotEmpty()) add(ImportDiffSection("扩展字段", differences))
     }
 
-    private fun readStats(connection: Connection, batchId: Long): ImportBatchStats = connection.prepareStatement(
-        """
-        SELECT COUNT(*) AS total_rows,
-               COUNT(*) FILTER (WHERE planned_action = 'CREATE') AS new_rows,
-               COUNT(*) FILTER (WHERE planned_action = 'UPDATE') AS update_rows,
-               COUNT(*) FILTER (WHERE planned_action = 'REACTIVATE') AS reactivate_rows,
-               COUNT(*) FILTER (WHERE planned_action = 'DEACTIVATE') AS deactivate_rows,
-               COUNT(*) FILTER (WHERE planned_action = 'SKIP') AS duplicate_rows,
-               COUNT(*) FILTER (WHERE result_status = 'ERROR') AS error_rows,
-               COUNT(*) FILTER (WHERE warning_message IS NOT NULL) AS warning_rows,
-               COUNT(*) FILTER (WHERE resolution = 'PUBLISH' AND result_status IN ('VALID', 'DUPLICATE', 'PUBLISHED')) AS publishable_rows,
-               COUNT(*) FILTER (WHERE resolution = 'PENDING') AS pending_review_rows
-        FROM import_rows WHERE import_batch_id = ?
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.executeQuery().use { result -> result.next(); result.toStats() }
-    }
+    private fun readStats(connection: Connection, batchId: Long): ImportBatchStats = JooqConfiguration.dsl(connection).select(
+        DSL.field("COUNT(*) FILTER (WHERE planned_action = 'CREATE')", Int::class.java).`as`("new_rows"),
+        DSL.field("COUNT(*) FILTER (WHERE planned_action = 'UPDATE')", Int::class.java).`as`("update_rows"),
+        DSL.field("COUNT(*) FILTER (WHERE planned_action = 'REACTIVATE')", Int::class.java).`as`("reactivate_rows"),
+        DSL.field("COUNT(*) FILTER (WHERE planned_action = 'DEACTIVATE')", Int::class.java).`as`("deactivate_rows"),
+        DSL.field("COUNT(*) FILTER (WHERE planned_action = 'SKIP')", Int::class.java).`as`("duplicate_rows"),
+        DSL.field("COUNT(*) FILTER (WHERE result_status = 'ERROR')", Int::class.java).`as`("error_rows"),
+        DSL.field("COUNT(*) FILTER (WHERE warning_message IS NOT NULL)", Int::class.java).`as`("warning_rows"),
+        DSL.field("COUNT(*) FILTER (WHERE resolution = 'PUBLISH' AND result_status IN ('VALID', 'DUPLICATE', 'PUBLISHED'))", Int::class.java).`as`("publishable_rows"),
+        DSL.field("COUNT(*) FILTER (WHERE resolution = 'PENDING')", Int::class.java).`as`("pending_review_rows"),
+        DSL.field("COUNT(*)", Int::class.java).`as`("total_rows"),
+    ).from(IMPORT_ROWS).where(DSL.field("import_batch_id").eq(batchId)).fetchOne()?.let { record ->
+        ImportBatchStats(
+            totalRows = record.get("total_rows", Int::class.java) ?: 0,
+            newRows = record.get("new_rows", Int::class.java) ?: 0,
+            updateRows = record.get("update_rows", Int::class.java) ?: 0,
+            reactivateRows = record.get("reactivate_rows", Int::class.java) ?: 0,
+            deactivateRows = record.get("deactivate_rows", Int::class.java) ?: 0,
+            duplicateRows = record.get("duplicate_rows", Int::class.java) ?: 0,
+            errorRows = record.get("error_rows", Int::class.java) ?: 0,
+            warningRows = record.get("warning_rows", Int::class.java) ?: 0,
+            publishableRows = record.get("publishable_rows", Int::class.java) ?: 0,
+            pendingReviewRows = record.get("pending_review_rows", Int::class.java) ?: 0,
+        )
+    } ?: ImportBatchStats.empty()
 
-    private fun publishableRows(connection: Connection, batchId: Long): List<StoredImportRow> = connection.prepareStatement(
-        """
-        SELECT id, result_status, planned_action, resolution, parsed_values::text
-        FROM import_rows WHERE import_batch_id = ? AND resolution = 'PUBLISH'
-        ORDER BY id FOR UPDATE
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.executeQuery().use { result ->
-            buildList {
-                while (result.next()) {
-                    val status = ImportResultStatus.valueOf(result.getString("result_status"))
-                    if (status !in setOf(ImportResultStatus.VALID, ImportResultStatus.DUPLICATE)) {
-                        throw ImportWorkflowConflictException("IMPORT_ROW_NOT_PUBLISHABLE", "导入行状态不允许发布")
-                    }
-                    add(
-                        StoredImportRow(
-                            id = result.getLong("id"),
-                            resultStatus = status,
-                            plannedAction = ImportPlannedAction.valueOf(result.getString("planned_action")),
-                            resolution = ImportResolution.valueOf(result.getString("resolution")),
-                            vehicle = ParsedVehicle.fromJson(result.getString("parsed_values")),
-                        ),
-                    )
+    private fun publishableRows(connection: Connection, batchId: Long): List<StoredImportRow> =
+        JooqConfiguration.dsl(connection).select(
+            DSL.field("id", Long::class.java),
+            DSL.field("result_status", String::class.java),
+            DSL.field("planned_action", String::class.java),
+            DSL.field("resolution", String::class.java),
+            DSL.field("parsed_values::text", String::class.java),
+        ).from(IMPORT_ROWS)
+            .where(DSL.field("import_batch_id").eq(batchId))
+            .and(DSL.field("resolution").eq("PUBLISH"))
+            .orderBy(DSL.field("id"))
+            .forUpdate()
+            .fetch { record ->
+                val status = ImportResultStatus.valueOf(record.get(1, String::class.java))
+                if (status !in setOf(ImportResultStatus.VALID, ImportResultStatus.DUPLICATE)) {
+                    throw ImportWorkflowConflictException("IMPORT_ROW_NOT_PUBLISHABLE", "导入行状态不允许发布")
                 }
+                StoredImportRow(
+                    id = record.get(0, Long::class.java),
+                    resultStatus = status,
+                    plannedAction = ImportPlannedAction.valueOf(record.get(2, String::class.java)),
+                    resolution = ImportResolution.valueOf(record.get(3, String::class.java)),
+                    vehicle = ParsedVehicle.fromJson(record.get(4, String::class.java)),
+                )
             }
-        }
-    }
 
     private fun publishCreate(connection: Connection, batchId: Long, row: StoredImportRow, actorId: Long): Long {
         val vehicle = ensureVehiclePublishable(row.vehicle)
         val existing = findVehicleForUpdate(connection, vehicle.normalizedPlate!!, expectedStatus = null)
         if (existing != null) {
-            // 预览后其他批次已经创建了相同资料时，复用现有档案，避免重复车牌。
-            // 风险档案也只能复用，不能因为导入而被提升为 ACTIVE。
             if (existing.hasSameContent(vehicle) &&
                 (existing.status == "ACTIVE" || isProtectedVehicleStatus(existing.status))
             ) {
@@ -477,7 +484,6 @@ internal class ImportWorkflowService(
             ?: throw ImportWorkflowConflictException("IMPORT_SOURCE_CHANGED", "正式数据已变更，请重新上传并预览")
         if (previous.version != vehicle.sourceVehicleVersion) {
             if (previous.hasSameContent(vehicle)) {
-                // 其他批次已经发布了完全相同的内容，只增加了版本号；无需重复写入。
                 insertEffect(
                     connection,
                     batchId,
@@ -518,14 +524,14 @@ internal class ImportWorkflowService(
         if (previous.version != vehicle.sourceVehicleVersion) {
             throw ImportWorkflowConflictException("IMPORT_SOURCE_CHANGED", "正式数据已变更，请重新上传并预览")
         }
-        connection.prepareStatement(
-            "UPDATE vehicles SET status = 'INACTIVE', version = version + 1, updated_by = ? WHERE id = ? AND version = ?",
-        ).use { statement ->
-            statement.setLong(1, actorId)
-            statement.setLong(2, previous.id)
-            statement.setInt(3, previous.version)
-            if (statement.executeUpdate() != 1) throw ImportWorkflowConflictException("IMPORT_SOURCE_CHANGED", "正式数据已变更，请重新上传并预览")
-        }
+        val changed = JooqConfiguration.dsl(connection).update(VEHICLES)
+            .set(DSL.field("status", String::class.java), "INACTIVE")
+            .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
+            .set(DSL.field("updated_by", Long::class.java), actorId)
+            .where(DSL.field("id").eq(previous.id))
+            .and(DSL.field("version").eq(previous.version))
+            .execute()
+        if (changed != 1) throw ImportWorkflowConflictException("IMPORT_SOURCE_CHANGED", "正式数据已变更，请重新上传并预览")
         insertEffect(
             connection,
             batchId,
@@ -545,8 +551,6 @@ internal class ImportWorkflowService(
         val previous = vehicle.sourceVehicleId?.let {
             findVehicleForUpdate(connection, vehicle.normalizedPlate!!, it, expectedStatus = null)
         } ?: throw ImportWorkflowConflictException("IMPORT_SOURCE_CHANGED", "正式数据已变更，请重新上传并预览")
-
-        // 预览后其他批次已经完成相同恢复时，当前 ACTIVE 档案无需再次写入。
         if (previous.status == "ACTIVE") {
             if (!previous.hasSameContent(vehicle)) {
                 throw ImportWorkflowConflictException("IMPORT_SOURCE_CHANGED", "导入预览后正式数据已被其他管理员或其他导入批次修改，请重新预览")
@@ -586,24 +590,19 @@ internal class ImportWorkflowService(
         return previous.id
     }
 
-    private fun insertVehicle(connection: Connection, vehicle: ParsedVehicle, batchId: Long, actorId: Long): Long = connection.prepareStatement(
-        """
-        INSERT INTO vehicles (
-            plate_number, normalized_plate, category, vehicle_type, status, import_batch_id, attributes, created_by, updated_by
-        ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, CAST(? AS JSONB), ?, ?)
-        RETURNING id
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setString(1, vehicle.originalPlate)
-        statement.setString(2, vehicle.normalizedPlate)
-        statement.setString(3, vehicle.category!!.name)
-        statement.setString(4, vehicle.vehicleType)
-        statement.setLong(5, batchId)
-        statement.setString(6, Json.encodeToString(vehicle.attributes))
-        statement.setLong(7, actorId)
-        statement.setLong(8, actorId)
-        statement.executeQuery().use { result -> result.next(); result.getLong(1) }
-    }
+    private fun insertVehicle(connection: Connection, vehicle: ParsedVehicle, batchId: Long, actorId: Long): Long =
+        JooqConfiguration.dsl(connection).insertInto(VEHICLES)
+            .set(DSL.field("plate_number", String::class.java), vehicle.originalPlate)
+            .set(DSL.field("normalized_plate", String::class.java), vehicle.normalizedPlate)
+            .set(DSL.field("category", String::class.java), vehicle.category!!.name)
+            .set(DSL.field("vehicle_type", String::class.java), vehicle.vehicleType)
+            .set(DSL.field("status", String::class.java), "ACTIVE")
+            .set(DSL.field("import_batch_id", Long::class.java), batchId)
+            .set(JSONB_COLUMN("attributes"), jsonb(Json.encodeToString(vehicle.attributes)))
+            .set(DSL.field("created_by", Long::class.java), actorId)
+            .set(DSL.field("updated_by", Long::class.java), actorId)
+            .returning(DSL.field("id"))
+            .fetchOne(0, Long::class.java)!!
 
     private fun updateVehicle(
         connection: Connection,
@@ -612,35 +611,22 @@ internal class ImportWorkflowService(
         actorId: Long,
         status: String? = null,
     ) {
-        connection.prepareStatement(
-            """
-            UPDATE vehicles
-            SET plate_number = ?, normalized_plate = ?, category = ?, vehicle_type = ?, attributes = CAST(? AS JSONB),
-                status = COALESCE(?, status), updated_by = ?, version = version + 1
-            WHERE id = ?
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setString(1, vehicle.originalPlate)
-            statement.setString(2, vehicle.normalizedPlate)
-            statement.setString(3, vehicle.category!!.name)
-            statement.setString(4, vehicle.vehicleType)
-            statement.setString(5, Json.encodeToString(vehicle.attributes))
-            statement.setString(6, status)
-            statement.setLong(7, actorId)
-            statement.setLong(8, vehicleId)
-            statement.executeUpdate()
-        }
+        val update = JooqConfiguration.dsl(connection).update(VEHICLES)
+            .set(DSL.field("plate_number", String::class.java), vehicle.originalPlate)
+            .set(DSL.field("normalized_plate", String::class.java), vehicle.normalizedPlate)
+            .set(DSL.field("category", String::class.java), vehicle.category!!.name)
+            .set(DSL.field("vehicle_type", String::class.java), vehicle.vehicleType)
+            .set(JSONB_COLUMN("attributes"), jsonb(Json.encodeToString(vehicle.attributes)))
+            .set(DSL.field("updated_by", Long::class.java), actorId)
+        if (status != null) update.set(DSL.field("status", String::class.java), status)
+        update.set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
+            .where(DSL.field("id").eq(vehicleId))
+            .execute()
     }
 
     private fun replaceProfile(connection: Connection, vehicleId: Long, vehicle: ParsedVehicle, actorId: Long) {
-        connection.prepareStatement("DELETE FROM resident_profiles WHERE vehicle_id = ?").use { statement ->
-            statement.setLong(1, vehicleId)
-            statement.executeUpdate()
-        }
-        connection.prepareStatement("DELETE FROM long_term_profiles WHERE vehicle_id = ?").use { statement ->
-            statement.setLong(1, vehicleId)
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(connection).deleteFrom(RESIDENT_PROFILES).where(DSL.field("vehicle_id").eq(vehicleId)).execute()
+        JooqConfiguration.dsl(connection).deleteFrom(LONG_TERM_PROFILES).where(DSL.field("vehicle_id").eq(vehicleId)).execute()
         if (vehicle.category == ImportCategory.RESIDENT) insertResidentProfile(connection, vehicleId, vehicle, actorId)
         else insertLongTermProfile(connection, vehicleId, vehicle, actorId)
     }
@@ -652,23 +638,16 @@ internal class ImportWorkflowService(
         actorId: Long,
         version: Int = 0,
     ) {
-        connection.prepareStatement(
-            """
-            INSERT INTO resident_profiles (
-                vehicle_id, owner_name, identity_card_number, contact_phone, remarks, version, created_by, updated_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, vehicleId)
-            statement.setString(2, vehicle.ownerName)
-            statement.setString(3, vehicle.identityCardNumber)
-            statement.setString(4, vehicle.contactPhone)
-            statement.setString(5, vehicle.remarks)
-            statement.setInt(6, version)
-            statement.setLong(7, actorId)
-            statement.setLong(8, actorId)
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(connection).insertInto(RESIDENT_PROFILES)
+            .set(DSL.field("vehicle_id", Long::class.java), vehicleId)
+            .set(DSL.field("owner_name", String::class.java), vehicle.ownerName)
+            .set(DSL.field("identity_card_number", String::class.java), vehicle.identityCardNumber)
+            .set(DSL.field("contact_phone", String::class.java), vehicle.contactPhone)
+            .set(DSL.field("remarks", String::class.java), vehicle.remarks)
+            .set(DSL.field("version", Int::class.java), version)
+            .set(DSL.field("created_by", Long::class.java), actorId)
+            .set(DSL.field("updated_by", Long::class.java), actorId)
+            .execute()
     }
 
     private fun insertLongTermProfile(
@@ -678,23 +657,16 @@ internal class ImportWorkflowService(
         actorId: Long,
         version: Int = 0,
     ) {
-        connection.prepareStatement(
-            """
-            INSERT INTO long_term_profiles (
-                vehicle_id, organization_name, pass_holder, passage_details, remarks, version, created_by, updated_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, vehicleId)
-            statement.setString(2, vehicle.organizationName)
-            statement.setString(3, vehicle.passHolder)
-            statement.setString(4, vehicle.passageDetails)
-            statement.setString(5, vehicle.remarks)
-            statement.setInt(6, version)
-            statement.setLong(7, actorId)
-            statement.setLong(8, actorId)
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(connection).insertInto(LONG_TERM_PROFILES)
+            .set(DSL.field("vehicle_id", Long::class.java), vehicleId)
+            .set(DSL.field("organization_name", String::class.java), vehicle.organizationName)
+            .set(DSL.field("pass_holder", String::class.java), vehicle.passHolder)
+            .set(DSL.field("passage_details", String::class.java), vehicle.passageDetails)
+            .set(DSL.field("remarks", String::class.java), vehicle.remarks)
+            .set(DSL.field("version", Int::class.java), version)
+            .set(DSL.field("created_by", Long::class.java), actorId)
+            .set(DSL.field("updated_by", Long::class.java), actorId)
+            .execute()
     }
 
     private fun insertEffect(
@@ -708,54 +680,28 @@ internal class ImportWorkflowService(
         previousResident: JsonObject?,
         previousLongTerm: JsonObject?,
     ) {
-        connection.prepareStatement(
-            """
-            INSERT INTO import_effects (
-                import_batch_id, import_row_id, vehicle_id, action, applied_version,
-                previous_vehicle, previous_resident_profile, previous_long_term_profile
-            ) VALUES (?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB))
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, batchId)
-            statement.setLong(2, rowId)
-            statement.setLong(3, vehicleId)
-            statement.setString(4, action)
-            statement.setInt(5, appliedVersion)
-            statement.setString(6, previousVehicle?.let { Json.encodeToString(it) })
-            statement.setString(7, previousResident?.let { Json.encodeToString(it) })
-            statement.setString(8, previousLongTerm?.let { Json.encodeToString(it) })
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(connection).insertInto(IMPORT_EFFECTS)
+            .set(DSL.field("import_batch_id", Long::class.java), batchId)
+            .set(DSL.field("import_row_id", Long::class.java), rowId)
+            .set(DSL.field("vehicle_id", Long::class.java), vehicleId)
+            .set(DSL.field("action", String::class.java), action)
+            .set(DSL.field("applied_version", Int::class.java), appliedVersion)
+            .set(JSONB_COLUMN("previous_vehicle"), jsonb(previousVehicle?.let { Json.encodeToString(it) }))
+            .set(JSONB_COLUMN("previous_resident_profile"), jsonb(previousResident?.let { Json.encodeToString(it) }))
+            .set(JSONB_COLUMN("previous_long_term_profile"), jsonb(previousLongTerm?.let { Json.encodeToString(it) }))
+            .execute()
     }
 
     private fun findExistingVehicles(connection: Connection, plates: List<String>): Map<String, List<ExistingVehicle>> {
         if (plates.isEmpty()) return emptyMap()
-        val placeholders = plates.joinToString(",") { "?" }
-        return connection.prepareStatement(
-            """
-            SELECT v.id, v.plate_number, v.normalized_plate, v.category, v.vehicle_type, v.status, v.import_batch_id,
-                   v.attributes::text, v.version,
-                   rp.id AS resident_profile_id, rp.owner_name, rp.identity_card_number, rp.contact_phone,
-                   rp.remarks AS resident_remarks, rp.version AS resident_version,
-                   lp.id AS long_term_profile_id, lp.organization_name, lp.pass_holder, lp.passage_details,
-                   lp.remarks AS long_term_remarks, lp.version AS long_term_version
-            FROM vehicles v
-            LEFT JOIN resident_profiles rp ON rp.vehicle_id = v.id
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.normalized_plate IN ($placeholders)
-            ORDER BY v.normalized_plate, CASE v.status WHEN 'ACTIVE' THEN 0 ELSE 1 END, v.id
-            """.trimIndent(),
-        ).use { statement ->
-            plates.forEachIndexed { index, plate -> statement.setString(index + 1, plate) }
-            statement.executeQuery().use { result ->
-                val vehicles = linkedMapOf<String, MutableList<ExistingVehicle>>()
-                while (result.next()) {
-                    val vehicle = result.toExistingVehicle()
-                    vehicles.getOrPut(vehicle.normalizedPlate) { mutableListOf() } += vehicle
-                }
-                vehicles
-            }
-        }
+        val dsl = JooqConfiguration.dsl(connection)
+        val rows = existingVehicleQuery(dsl).where(DSL.field("v.normalized_plate").`in`(plates))
+            .orderBy(
+                DSL.field("v.normalized_plate"),
+                DSL.field("CASE v.status WHEN 'ACTIVE' THEN 0 ELSE 1 END"),
+                DSL.field("v.id"),
+            ).fetch()
+        return rows.map { it.toExistingVehicle() }.groupBy(ExistingVehicle::normalizedPlate)
     }
 
     private fun findActiveVehiclesMissingFromImport(
@@ -764,29 +710,39 @@ internal class ImportWorkflowService(
         presentPlates: Set<String>,
     ): List<ExistingVehicle> {
         if (categories.isEmpty()) return emptyList()
-        val categoryPlaceholders = categories.joinToString(",") { "?" }
-        val plateClause = if (presentPlates.isEmpty()) "" else "AND v.normalized_plate NOT IN (${presentPlates.joinToString(",") { "?" }})"
-        return connection.prepareStatement(
-            """
-            SELECT v.id, v.plate_number, v.normalized_plate, v.category, v.vehicle_type, v.status, v.import_batch_id,
-                   v.attributes::text, v.version,
-                   rp.id AS resident_profile_id, rp.owner_name, rp.identity_card_number, rp.contact_phone,
-                   rp.remarks AS resident_remarks, rp.version AS resident_version,
-                   lp.id AS long_term_profile_id, lp.organization_name, lp.pass_holder, lp.passage_details,
-                   lp.remarks AS long_term_remarks, lp.version AS long_term_version
-            FROM vehicles v
-            LEFT JOIN resident_profiles rp ON rp.vehicle_id = v.id
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.status = 'ACTIVE' AND v.category IN ($categoryPlaceholders) $plateClause
-            ORDER BY v.category, v.normalized_plate, v.id
-            """.trimIndent(),
-        ).use { statement ->
-            var index = 1
-            categories.sortedBy(ImportCategory::name).forEach { statement.setString(index++, it.name) }
-            presentPlates.sorted().forEach { statement.setString(index++, it) }
-            statement.executeQuery().use { result -> buildList { while (result.next()) add(result.toExistingVehicle()) } }
-        }
+        val dsl = JooqConfiguration.dsl(connection)
+        val query = existingVehicleQuery(dsl).where(DSL.field("v.status").eq("ACTIVE"))
+            .and(DSL.field("v.category").`in`(categories.sortedBy(ImportCategory::name).map(ImportCategory::name)))
+        if (presentPlates.isNotEmpty()) query.and(DSL.field("v.normalized_plate").notIn(presentPlates.sorted()))
+        return query.orderBy(DSL.field("v.category"), DSL.field("v.normalized_plate"), DSL.field("v.id"))
+            .fetch().map { it.toExistingVehicle() }
     }
+
+    private fun existingVehicleQuery(dsl: org.jooq.DSLContext): org.jooq.SelectJoinStep<*> = dsl.select(
+        DSL.field("v.id", Long::class.java),
+        DSL.field("v.plate_number", String::class.java),
+        DSL.field("v.normalized_plate", String::class.java),
+        DSL.field("v.category", String::class.java),
+        DSL.field("v.vehicle_type", String::class.java),
+        DSL.field("v.status", String::class.java),
+        DSL.field("v.import_batch_id", Long::class.java),
+        DSL.field("v.attributes::text", String::class.java),
+        DSL.field("v.version", Int::class.java),
+        DSL.field("rp.id", Long::class.java).`as`("resident_profile_id"),
+        DSL.field("rp.owner_name", String::class.java),
+        DSL.field("rp.identity_card_number", String::class.java),
+        DSL.field("rp.contact_phone", String::class.java),
+        DSL.field("rp.remarks", String::class.java).`as`("resident_remarks"),
+        DSL.field("rp.version", Int::class.java).`as`("resident_version"),
+        DSL.field("lp.id", Long::class.java).`as`("long_term_profile_id"),
+        DSL.field("lp.organization_name", String::class.java),
+        DSL.field("lp.pass_holder", String::class.java),
+        DSL.field("lp.passage_details", String::class.java),
+        DSL.field("lp.remarks", String::class.java).`as`("long_term_remarks"),
+        DSL.field("lp.version", Int::class.java).`as`("long_term_version"),
+    ).from(VEHICLES.`as`("v"))
+        .leftJoin(RESIDENT_PROFILES.`as`("rp")).on(DSL.field("rp.vehicle_id").eq(DSL.field("v.id")))
+        .leftJoin(LONG_TERM_PROFILES.`as`("lp")).on(DSL.field("lp.vehicle_id").eq(DSL.field("v.id")))
 
     private fun findVehicleForUpdate(
         connection: Connection,
@@ -794,71 +750,66 @@ internal class ImportWorkflowService(
         expectedId: Long? = null,
         expectedStatus: String? = "ACTIVE",
     ): ExistingVehicle? {
-        val idClause = if (expectedId == null) "" else "AND v.id = ?"
-        return connection.prepareStatement(
-            """
-        SELECT v.id, v.plate_number, v.normalized_plate, v.category, v.vehicle_type, v.status, v.import_batch_id,
-               v.attributes::text, v.version,
-               rp.id AS resident_profile_id, rp.owner_name, rp.identity_card_number, rp.contact_phone,
-               rp.remarks AS resident_remarks, rp.version AS resident_version,
-               lp.id AS long_term_profile_id, lp.organization_name, lp.pass_holder, lp.passage_details,
-               lp.remarks AS long_term_remarks, lp.version AS long_term_version
-        FROM vehicles v
-        LEFT JOIN resident_profiles rp ON rp.vehicle_id = v.id
-        LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-        WHERE (? IS NULL OR v.status = ?) AND v.normalized_plate = ? $idClause
-        ORDER BY CASE v.status
-            WHEN 'ACTIVE' THEN 0
-            WHEN 'BLACKLISTED' THEN 1
-            WHEN 'STRICT_CHECK' THEN 2
-            WHEN 'INACTIVE' THEN 3
-            ELSE 4
-        END, v.id
-        LIMIT 1
-        FOR UPDATE OF v
-        """.trimIndent(),
-        ).use { statement ->
-            statement.setString(1, expectedStatus)
-            statement.setString(2, expectedStatus)
-            statement.setString(3, normalizedPlate)
-            if (expectedId != null) statement.setLong(4, expectedId)
-            statement.executeQuery().use { result -> if (result.next()) result.toExistingVehicle() else null }
-        }
+        val dsl = JooqConfiguration.dsl(connection)
+        val lockedIds = dsl.select(DSL.field("v.id", Long::class.java))
+            .from(VEHICLES.`as`("v"))
+            .where(DSL.field("v.normalized_plate").eq(normalizedPlate))
+            .let { query ->
+                if (expectedId != null) query.and(DSL.field("v.id").eq(expectedId)) else query
+            }
+            .let { query ->
+                if (expectedStatus != null) query.and(DSL.field("v.status").eq(expectedStatus)) else query
+            }
+            .orderBy(
+                DSL.field("CASE v.status WHEN 'ACTIVE' THEN 0 WHEN 'BLACKLISTED' THEN 1 WHEN 'STRICT_CHECK' THEN 2 WHEN 'INACTIVE' THEN 3 ELSE 4 END"),
+                DSL.field("v.id"),
+            ).limit(1).forUpdate().fetch(0, Long::class.java)
+        val vehicleId = lockedIds.firstOrNull() ?: return null
+        return existingVehicleQuery(dsl).where(DSL.field("v.id").eq(vehicleId)).fetchOne()?.toExistingVehicle()
     }
 
-    private fun lockBatch(connection: Connection, batchId: Long): BatchRecord = connection.prepareStatement(
-        "SELECT id, source_file_name, status, created_at, published_at, rollback_at FROM import_batches WHERE id = ? FOR UPDATE",
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.executeQuery().use { result -> if (result.next()) result.toBatchRecord() else throw ImportBatchNotFoundException() }
-    }
+    private fun lockBatch(connection: Connection, batchId: Long): BatchRecord =
+        JooqConfiguration.dsl(connection).select(
+            DSL.field("id", Long::class.java),
+            DSL.field("source_file_name", String::class.java),
+            DSL.field("status", String::class.java),
+            DSL.field("created_at", java.sql.Timestamp::class.java),
+            DSL.field("published_at", java.sql.Timestamp::class.java),
+            DSL.field("rollback_at", java.sql.Timestamp::class.java),
+        ).from(IMPORT_BATCHES).where(DSL.field("id").eq(batchId)).forUpdate().fetchOne()
+            ?.toBatchRecord() ?: throw ImportBatchNotFoundException()
 
-    private fun findBatch(connection: Connection, batchId: Long): BatchRecord? = connection.prepareStatement(
-        "SELECT id, source_file_name, status, created_at, published_at, rollback_at FROM import_batches WHERE id = ?",
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.executeQuery().use { result -> if (result.next()) result.toBatchRecord() else null }
-    }
+    private fun findBatch(connection: Connection, batchId: Long): BatchRecord? =
+        JooqConfiguration.dsl(connection).select(
+            DSL.field("id", Long::class.java),
+            DSL.field("source_file_name", String::class.java),
+            DSL.field("status", String::class.java),
+            DSL.field("created_at", java.sql.Timestamp::class.java),
+            DSL.field("published_at", java.sql.Timestamp::class.java),
+            DSL.field("rollback_at", java.sql.Timestamp::class.java),
+        ).from(IMPORT_BATCHES).where(DSL.field("id").eq(batchId)).fetchOne()?.toBatchRecord()
 
-    private fun lockRow(connection: Connection, batchId: Long, rowId: Long): StoredImportRow = connection.prepareStatement(
-        """
-        SELECT id, result_status, planned_action, resolution, parsed_values::text
-        FROM import_rows WHERE import_batch_id = ? AND id = ? FOR UPDATE
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.setLong(2, rowId)
-        statement.executeQuery().use { result ->
-            if (!result.next()) throw ImportWorkflowConflictException("IMPORT_ROW_NOT_FOUND", "导入行不存在")
-            StoredImportRow(
-                id = result.getLong("id"),
-                resultStatus = ImportResultStatus.valueOf(result.getString("result_status")),
-                plannedAction = ImportPlannedAction.valueOf(result.getString("planned_action")),
-                resolution = ImportResolution.valueOf(result.getString("resolution")),
-                vehicle = ParsedVehicle.fromJson(result.getString("parsed_values")),
-            )
-        }
-    }
+    private fun lockRow(connection: Connection, batchId: Long, rowId: Long): StoredImportRow =
+        JooqConfiguration.dsl(connection).select(
+            DSL.field("id", Long::class.java),
+            DSL.field("result_status", String::class.java),
+            DSL.field("planned_action", String::class.java),
+            DSL.field("resolution", String::class.java),
+            DSL.field("parsed_values::text", String::class.java),
+        ).from(IMPORT_ROWS)
+            .where(DSL.field("import_batch_id").eq(batchId))
+            .and(DSL.field("id").eq(rowId))
+            .forUpdate()
+            .fetchOne()
+            ?.let { record ->
+                StoredImportRow(
+                    id = record.get(0, Long::class.java),
+                    resultStatus = ImportResultStatus.valueOf(record.get(1, String::class.java)),
+                    plannedAction = ImportPlannedAction.valueOf(record.get(2, String::class.java)),
+                    resolution = ImportResolution.valueOf(record.get(3, String::class.java)),
+                    vehicle = ParsedVehicle.fromJson(record.get(4, String::class.java)),
+                )
+            } ?: throw ImportWorkflowConflictException("IMPORT_ROW_NOT_FOUND", "导入行不存在")
 
     private fun validateResolution(row: StoredImportRow, resolution: ImportResolution) {
         if (resolution !in setOf(ImportResolution.PUBLISH, ImportResolution.SKIP)) {
@@ -872,76 +823,68 @@ internal class ImportWorkflowService(
         }
     }
 
-    private fun loadEffectsForRollback(connection: Connection, batchId: Long): List<ImportEffect> = connection.prepareStatement(
-        """
-        SELECT import_row_id, vehicle_id, action, applied_version,
-               previous_vehicle::text, previous_resident_profile::text, previous_long_term_profile::text
-        FROM import_effects WHERE import_batch_id = ? ORDER BY id DESC FOR UPDATE
-        """.trimIndent(),
-    ).use { statement ->
-        statement.setLong(1, batchId)
-        statement.executeQuery().use { result ->
-            buildList {
-                while (result.next()) add(
-                    ImportEffect(
-                        importRowId = result.getLong("import_row_id"),
-                        vehicleId = result.getLong("vehicle_id"),
-                        action = result.getString("action"),
-                        appliedVersion = result.getInt("applied_version"),
-                        previousVehicle = result.getString("previous_vehicle"),
-                        previousResident = result.getString("previous_resident_profile"),
-                        previousLongTerm = result.getString("previous_long_term_profile"),
-                    ),
+    private fun loadEffectsForRollback(connection: Connection, batchId: Long): List<ImportEffect> =
+        JooqConfiguration.dsl(connection).select(
+            DSL.field("import_row_id", Long::class.java),
+            DSL.field("vehicle_id", Long::class.java),
+            DSL.field("action", String::class.java),
+            DSL.field("applied_version", Int::class.java),
+            DSL.field("previous_vehicle::text", String::class.java),
+            DSL.field("previous_resident_profile::text", String::class.java),
+            DSL.field("previous_long_term_profile::text", String::class.java),
+        ).from(IMPORT_EFFECTS)
+            .where(DSL.field("import_batch_id").eq(batchId))
+            .orderBy(DSL.field("id").desc())
+            .forUpdate()
+            .fetch { record ->
+                ImportEffect(
+                    importRowId = record.get(0, Long::class.java),
+                    vehicleId = record.get(1, Long::class.java),
+                    action = record.get(2, String::class.java),
+                    appliedVersion = record.get(3, Int::class.java),
+                    previousVehicle = record.get(4, String::class.java),
+                    previousResident = record.get(5, String::class.java),
+                    previousLongTerm = record.get(6, String::class.java),
                 )
             }
-        }
-    }
 
     private fun clearRollbackEffects(connection: Connection, batchId: Long) {
-        connection.prepareStatement("DELETE FROM import_effects WHERE import_batch_id = ?").use { statement ->
-            statement.setLong(1, batchId)
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(connection).deleteFrom(IMPORT_EFFECTS)
+            .where(DSL.field("import_batch_id").eq(batchId)).execute()
     }
 
     private fun restoreBatchForRepublish(connection: Connection, batchId: Long, actorId: Long) {
-        connection.prepareStatement(
-            """
-            UPDATE import_batches
-            SET status = 'VALIDATED', published_at = NULL, published_by = NULL,
-                rollback_at = NULL, rollback_by = NULL, updated_by = ?, version = version + 1
-            WHERE id = ?
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, actorId)
-            statement.setLong(2, batchId)
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(connection).update(IMPORT_BATCHES)
+            .set(DSL.field("status", String::class.java), "VALIDATED")
+            .setNull(DSL.field("published_at", java.sql.Timestamp::class.java))
+            .setNull(DSL.field("published_by", Long::class.java))
+            .setNull(DSL.field("rollback_at", java.sql.Timestamp::class.java))
+            .setNull(DSL.field("rollback_by", Long::class.java))
+            .set(DSL.field("updated_by", Long::class.java), actorId)
+            .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
+            .where(DSL.field("id").eq(batchId))
+            .execute()
     }
 
     private fun validateRollbackEffect(connection: Connection, batchId: Long, effect: ImportEffect) {
-        connection.prepareStatement("SELECT version, import_batch_id FROM vehicles WHERE id = ? FOR UPDATE").use { statement ->
-            statement.setLong(1, effect.vehicleId)
-            statement.executeQuery().use { result ->
-                if (!result.next()) throw ImportWorkflowConflictException("IMPORT_ROLLBACK_CONFLICT", "导入后的车辆已不存在，无法安全回滚")
-                if (result.getInt("version") != effect.appliedVersion) {
-                    throw ImportWorkflowConflictException("IMPORT_ROLLBACK_CONFLICT", "导入后车辆已被修改，无法安全回滚")
-                }
-                val sourceBatchId = result.getObject("import_batch_id") as? Number
-                if (effect.action == "CREATED" && sourceBatchId?.toLong() != batchId) {
-                    throw ImportWorkflowConflictException("IMPORT_ROLLBACK_CONFLICT", "车辆已被其他数据批次接管，无法安全回滚")
-                }
-            }
+        val record = JooqConfiguration.dsl(connection).select(
+            DSL.field("version", Int::class.java), DSL.field("import_batch_id", Long::class.java),
+        ).from(VEHICLES).where(DSL.field("id").eq(effect.vehicleId)).forUpdate().fetchOne()
+            ?: throw ImportWorkflowConflictException("IMPORT_ROLLBACK_CONFLICT", "导入后的车辆已不存在，无法安全回滚")
+        if (record.get(0, Int::class.java) != effect.appliedVersion) {
+            throw ImportWorkflowConflictException("IMPORT_ROLLBACK_CONFLICT", "导入后车辆已被修改，无法安全回滚")
+        }
+        val sourceBatchId = record.get(1, Long::class.java)
+        if (effect.action == "CREATED" && sourceBatchId != batchId) {
+            throw ImportWorkflowConflictException("IMPORT_ROLLBACK_CONFLICT", "车辆已被其他数据批次接管，无法安全回滚")
         }
     }
 
     private fun rollbackEffect(connection: Connection, effect: ImportEffect, actorId: Long) {
         if (effect.action == "CREATED") {
             resetPublishedRow(connection, effect.importRowId, "VALID", actorId)
-            connection.prepareStatement("DELETE FROM vehicles WHERE id = ?").use { statement ->
-                statement.setLong(1, effect.vehicleId)
-                statement.executeUpdate()
-            }
+            JooqConfiguration.dsl(connection).deleteFrom(VEHICLES)
+                .where(DSL.field("id").eq(effect.vehicleId)).execute()
             return
         }
         restoreUpdatedVehicle(connection, effect, actorId)
@@ -949,47 +892,32 @@ internal class ImportWorkflowService(
     }
 
     private fun resetPublishedRow(connection: Connection, rowId: Long, resultStatus: String, actorId: Long) {
-        connection.prepareStatement(
-            "UPDATE import_rows SET published_vehicle_id = NULL, vehicle_id = NULL, result_status = ?, updated_by = ? WHERE id = ?",
-        ).use { statement ->
-            statement.setString(1, resultStatus)
-            statement.setLong(2, actorId)
-            statement.setLong(3, rowId)
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(connection).update(IMPORT_ROWS)
+            .setNull(DSL.field("published_vehicle_id", Long::class.java))
+            .setNull(DSL.field("vehicle_id", Long::class.java))
+            .set(DSL.field("result_status", String::class.java), resultStatus)
+            .set(DSL.field("updated_by", Long::class.java), actorId)
+            .where(DSL.field("id").eq(rowId))
+            .execute()
     }
 
     private fun restoreUpdatedVehicle(connection: Connection, effect: ImportEffect, actorId: Long) {
         val vehicle = effect.previousVehicle?.let { Json.parseToJsonElement(it).jsonObject }
             ?: throw ImportWorkflowConflictException("IMPORT_ROLLBACK_CONFLICT", "缺少更新前车辆快照")
-        connection.prepareStatement(
-            """
-            UPDATE vehicles
-            SET plate_number = ?, normalized_plate = ?, category = ?, vehicle_type = ?, status = ?, import_batch_id = ?,
-                attributes = CAST(? AS JSONB), version = ?, updated_by = ?
-            WHERE id = ?
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setString(1, vehicle.stringOrNull("plateNumber"))
-            statement.setString(2, vehicle.stringOrNull("normalizedPlate"))
-            statement.setString(3, vehicle.stringOrNull("category"))
-            statement.setString(4, vehicle.stringOrNull("vehicleType"))
-            statement.setString(5, vehicle.stringOrNull("status"))
-            statement.setNullableLong(6, vehicle.longOrNull("importBatchId"))
-            statement.setString(7, Json.encodeToString(vehicle["attributes"]!!.jsonObject))
-            statement.setInt(8, vehicle.intOrNull("version")!!)
-            statement.setLong(9, actorId)
-            statement.setLong(10, effect.vehicleId)
-            statement.executeUpdate()
-        }
-        connection.prepareStatement("DELETE FROM resident_profiles WHERE vehicle_id = ?").use { statement ->
-            statement.setLong(1, effect.vehicleId)
-            statement.executeUpdate()
-        }
-        connection.prepareStatement("DELETE FROM long_term_profiles WHERE vehicle_id = ?").use { statement ->
-            statement.setLong(1, effect.vehicleId)
-            statement.executeUpdate()
-        }
+        JooqConfiguration.dsl(connection).update(VEHICLES)
+            .set(DSL.field("plate_number", String::class.java), vehicle.stringOrNull("plateNumber"))
+            .set(DSL.field("normalized_plate", String::class.java), vehicle.stringOrNull("normalizedPlate"))
+            .set(DSL.field("category", String::class.java), vehicle.stringOrNull("category"))
+            .set(DSL.field("vehicle_type", String::class.java), vehicle.stringOrNull("vehicleType"))
+            .set(DSL.field("status", String::class.java), vehicle.stringOrNull("status"))
+            .set(DSL.field("import_batch_id", Long::class.java), vehicle.longOrNull("importBatchId"))
+            .set(JSONB_COLUMN("attributes"), jsonb(Json.encodeToString(vehicle["attributes"]!!.jsonObject)))
+            .set(DSL.field("version", Int::class.java), vehicle.intOrNull("version")!!)
+            .set(DSL.field("updated_by", Long::class.java), actorId)
+            .where(DSL.field("id").eq(effect.vehicleId))
+            .execute()
+        JooqConfiguration.dsl(connection).deleteFrom(RESIDENT_PROFILES).where(DSL.field("vehicle_id").eq(effect.vehicleId)).execute()
+        JooqConfiguration.dsl(connection).deleteFrom(LONG_TERM_PROFILES).where(DSL.field("vehicle_id").eq(effect.vehicleId)).execute()
         effect.previousResident?.let { restoreResidentProfile(connection, effect.vehicleId, Json.parseToJsonElement(it).jsonObject, actorId) }
         effect.previousLongTerm?.let { restoreLongTermProfile(connection, effect.vehicleId, Json.parseToJsonElement(it).jsonObject, actorId) }
     }
@@ -1036,70 +964,57 @@ internal class ImportWorkflowService(
         }
     }
 
-    private fun ResultSet.toExistingVehicle(): ExistingVehicle = ExistingVehicle(
-        id = getLong("id"),
-        plateNumber = getString("plate_number"),
-        normalizedPlate = getString("normalized_plate"),
-        category = ImportCategory.valueOf(getString("category")),
-        vehicleType = getString("vehicle_type"),
-        status = getString("status"),
-        importBatchId = (getObject("import_batch_id") as? Number)?.toLong(),
-        attributes = Json.parseToJsonElement(getString("attributes")).jsonObject,
-        version = getInt("version"),
-        residentProfile = if (getObject("resident_profile_id") == null) null else ResidentProfileSnapshot(
-            ownerName = getString("owner_name"),
-            identityCardNumber = getString("identity_card_number"),
-            contactPhone = getString("contact_phone"),
-            remarks = getString("resident_remarks"),
-            version = getInt("resident_version"),
+    private fun Record.toExistingVehicle(): ExistingVehicle = ExistingVehicle(
+        id = get("id", Long::class.java)!!,
+        plateNumber = get("plate_number", String::class.java)!!,
+        normalizedPlate = get("normalized_plate", String::class.java)!!,
+        category = ImportCategory.valueOf(get("category", String::class.java)!!),
+        vehicleType = get("vehicle_type", String::class.java),
+        status = get("status", String::class.java)!!,
+        importBatchId = get("import_batch_id", Long::class.java),
+        attributes = Json.parseToJsonElement(get("attributes", String::class.java)!!).jsonObject,
+        version = get("version", Int::class.java)!!,
+        residentProfile = if (get("resident_profile_id", Long::class.java) == null) null else ResidentProfileSnapshot(
+            ownerName = get("owner_name", String::class.java),
+            identityCardNumber = get("identity_card_number", String::class.java),
+            contactPhone = get("contact_phone", String::class.java),
+            remarks = get("resident_remarks", String::class.java),
+            version = get("resident_version", Int::class.java) ?: 0,
         ),
-        longTermProfile = if (getObject("long_term_profile_id") == null) null else LongTermProfileSnapshot(
-            organizationName = getString("organization_name"),
-            passHolder = getString("pass_holder"),
-            passageDetails = getString("passage_details"),
-            remarks = getString("long_term_remarks"),
-            version = getInt("long_term_version"),
+        longTermProfile = if (get("long_term_profile_id", Long::class.java) == null) null else LongTermProfileSnapshot(
+            organizationName = get("organization_name", String::class.java),
+            passHolder = get("pass_holder", String::class.java),
+            passageDetails = get("passage_details", String::class.java),
+            remarks = get("long_term_remarks", String::class.java),
+            version = get("long_term_version", Int::class.java) ?: 0,
         ),
     )
 
-    private fun ResultSet.toBatchRecord(): BatchRecord = BatchRecord(
-        id = getLong("id"),
-        sourceFileName = getString("source_file_name"),
-        status = getString("status"),
-        createdAt = getTimestamp("created_at")?.toInstant()?.toString(),
-        publishedAt = getTimestamp("published_at")?.toInstant()?.toString(),
-        rollbackAt = getTimestamp("rollback_at")?.toInstant()?.toString(),
+    private fun Record.toBatchRecord(): BatchRecord = BatchRecord(
+        id = get("id", Long::class.java)!!,
+        sourceFileName = get("source_file_name", String::class.java)!!,
+        status = get("status", String::class.java)!!,
+        createdAt = get("created_at", java.sql.Timestamp::class.java)?.toInstant()?.toString(),
+        publishedAt = get("published_at", java.sql.Timestamp::class.java)?.toInstant()?.toString(),
+        rollbackAt = get("rollback_at", java.sql.Timestamp::class.java)?.toInstant()?.toString(),
     )
 
-    private fun ResultSet.toStats(): ImportBatchStats = ImportBatchStats(
-        totalRows = getInt("total_rows"),
-        newRows = getInt("new_rows"),
-        updateRows = getInt("update_rows"),
-        reactivateRows = getInt("reactivate_rows"),
-        deactivateRows = getInt("deactivate_rows"),
-        duplicateRows = getInt("duplicate_rows"),
-        errorRows = getInt("error_rows"),
-        warningRows = getInt("warning_rows"),
-        publishableRows = getInt("publishable_rows"),
-        pendingReviewRows = getInt("pending_review_rows"),
-    )
-
-    private fun ResultSet.toRowView(): ImportRowView {
-        val vehicle = ParsedVehicle.fromJson(getString("parsed_values"))
+    private fun Record.toRowView(offset: Int = 0): ImportRowView {
+        val vehicle = ParsedVehicle.fromJson(get(offset + 4, String::class.java))
         return ImportRowView(
-            id = getLong("id"),
-            sourceSheetName = getString("source_sheet_name"),
-            sourceRowNumber = getInt("source_row_number"),
-            sourceItemIndex = getInt("source_item_index"),
+            id = get(offset, Long::class.java)!!,
+            sourceSheetName = get(offset + 1, String::class.java)!!,
+            sourceRowNumber = get(offset + 2, Int::class.java)!!,
+            sourceItemIndex = get(offset + 3, Int::class.java)!!,
             plateNumber = vehicle.originalPlate,
             normalizedPlate = vehicle.normalizedPlate,
             category = vehicle.category?.name,
             primarySubject = if (vehicle.category == ImportCategory.RESIDENT) vehicle.ownerName else vehicle.organizationName,
-            resultStatus = getString("result_status"),
-            plannedAction = getString("planned_action"),
-            resolution = getString("resolution"),
-            errorMessage = getString("error_message"),
-            warningMessage = getString("warning_message"),
+            resultStatus = get(offset + 5, String::class.java)!!,
+            plannedAction = get(offset + 6, String::class.java)!!,
+            resolution = get(offset + 7, String::class.java)!!,
+            errorMessage = get(offset + 8, String::class.java),
+            warningMessage = get(offset + 9, String::class.java),
         )
     }
 
@@ -1237,24 +1152,11 @@ internal class ImportWorkflowService(
         put("version", JsonPrimitive(version))
     }
 
-    private fun <T> DataSource.inTransaction(block: (Connection) -> T): T {
-        connection.use { connection ->
-            val autoCommit = connection.autoCommit
-            connection.autoCommit = false
-            try {
-                return block(connection).also { connection.commit() }
-            } catch (exception: Exception) {
-                connection.rollback()
-                throw exception
-            } finally {
-                connection.autoCommit = autoCommit
-            }
-        }
-    }
+    private fun <T> DataSource.inTransaction(block: (Connection) -> T): T =
+        JooqConfiguration.transaction(this, block)
 
-    private fun java.sql.PreparedStatement.setNullableLong(index: Int, value: Long?) {
-        if (value == null) setObject(index, null) else setLong(index, value)
-    }
+    private fun JSONB_COLUMN(name: String) = DSL.field(name, org.jooq.JSONB::class.java)
+    private fun jsonb(value: String?) = value?.let { org.jooq.JSONB.valueOf(it) }
 
     private fun appendMessage(current: String?, addition: String): String = listOfNotNull(current, addition).joinToString("；")
 
@@ -1363,7 +1265,17 @@ internal enum class ImportRowFilter(val sqlCondition: String) {
     UPDATE("planned_action = 'UPDATE'"),
     DEACTIVATE("planned_action = 'DEACTIVATE'"),
     REACTIVATE("planned_action = 'REACTIVATE'"),
-    ERROR("result_status = 'ERROR'"),
+    ERROR("result_status = 'ERROR'");
+
+    fun jooqCondition(): org.jooq.Condition = when (this) {
+        REVIEW -> DSL.field("planned_action").`in`("CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE")
+            .or(DSL.field("result_status").eq("ERROR"))
+        CREATE -> DSL.field("planned_action").eq("CREATE")
+        UPDATE -> DSL.field("planned_action").eq("UPDATE")
+        DEACTIVATE -> DSL.field("planned_action").eq("DEACTIVATE")
+        REACTIVATE -> DSL.field("planned_action").eq("REACTIVATE")
+        ERROR -> DSL.field("result_status").eq("ERROR")
+    }
 }
 
 internal data class ImportRowResolutionChange(val rowId: Long, val resolution: ImportResolution)

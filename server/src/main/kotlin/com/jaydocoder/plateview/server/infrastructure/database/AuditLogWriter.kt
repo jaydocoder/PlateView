@@ -1,10 +1,11 @@
 package com.jaydocoder.plateview.server.infrastructure.database
 
-import java.sql.PreparedStatement
+import com.jaydocoder.plateview.server.jooq.tables.AuditLogs.AUDIT_LOGS
 import javax.sql.DataSource
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import org.jooq.impl.DSL
 
 internal data class AuditEvent(
     val actorId: Long?,
@@ -27,16 +28,22 @@ internal class JdbcAuditLogWriter(
         validate(event)
 
         dataSource.connection.use { connection ->
-            connection.prepareStatement(INSERT_AUDIT_LOG).use { statement ->
-                statement.setNullableLong(1, event.actorId)
-                statement.setString(2, event.actionType)
-                statement.setString(3, event.targetType)
-                statement.setNullableLong(4, event.targetId)
-                statement.setString(5, event.resultStatus)
-                statement.setString(6, event.requestId)
-                statement.setString(7, Json.encodeToString(event.metadata))
-                statement.executeUpdate()
-            }
+            JooqConfiguration.dsl(connection).insertInto(AUDIT_LOGS)
+                .columns(
+                    DSL.field("actor_id"),
+                    DSL.field("action_type"),
+                    DSL.field("target_type"),
+                    DSL.field("target_id"),
+                    DSL.field("result_status"),
+                    DSL.field("request_id"),
+                    DSL.field("metadata"),
+                )
+                .values(
+                    event.actorId, event.actionType, event.targetType, event.targetId,
+                    event.resultStatus, event.requestId,
+                    DSL.field("CAST(? AS JSONB)", Json.encodeToString(event.metadata)),
+                )
+                .execute()
         }
     }
 
@@ -49,27 +56,7 @@ internal class JdbcAuditLogWriter(
         require(event.requestId == null || event.requestId.length <= 64) { "请求标识超出长度限制" }
     }
 
-    private fun PreparedStatement.setNullableLong(index: Int, value: Long?) {
-        if (value == null) {
-            setObject(index, null)
-        } else {
-            setLong(index, value)
-        }
-    }
-
     private companion object {
         val RESULT_STATUSES = setOf("SUCCESS", "FAILURE", "DENIED")
-
-        const val INSERT_AUDIT_LOG = """
-            INSERT INTO audit_logs (
-                actor_id,
-                action_type,
-                target_type,
-                target_id,
-                result_status,
-                request_id,
-                metadata
-            ) VALUES (?, ?, ?, ?, ?, ?, CAST(? AS JSONB))
-        """
     }
 }

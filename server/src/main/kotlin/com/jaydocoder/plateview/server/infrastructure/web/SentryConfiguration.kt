@@ -2,7 +2,6 @@ package com.jaydocoder.plateview.server.infrastructure.web
 
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.plugins.callid.callId
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.sentry.Breadcrumb
@@ -35,10 +34,15 @@ internal fun Application.configureSentry() {
 
 internal fun ApplicationCall.reportUnexpectedFailure(cause: Throwable) {
     Sentry.withScope { scope ->
-        scope.setTag("plateview.request_id", callId ?: "missing")
+        val context = ensureRequestContext()
+        scope.setTag("plateview.request_id", context.requestId)
+        scope.setTag("plateview.trace_id", context.traceId)
         scope.setTag("http.method", request.httpMethod.value)
         scope.setTag("http.route", request.path())
+        scope.setTag("plateview.user_id", principalUserIdOrNull()?.toString() ?: "missing")
         scope.setLevel(SentryLevel.ERROR)
-        Sentry.captureException(cause)
+        val eventId = Sentry.captureException(cause)
+        requestMdc()
+        org.slf4j.LoggerFactory.getLogger(Application::class.java).error("Sentry事件标识=$eventId", cause)
     }
 }

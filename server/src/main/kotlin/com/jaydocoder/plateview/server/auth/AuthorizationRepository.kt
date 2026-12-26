@@ -1,9 +1,20 @@
 package com.jaydocoder.plateview.server.auth
 
+import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
+import org.jooq.impl.DSL
+import org.jooq.impl.DSL.field
+import org.jooq.impl.DSL.table
 import java.sql.Connection
 import javax.sql.DataSource
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+private const val MANAGE_LOCK_KEY = 0x504C415445564945L
+
+private const val SUPER_ADMIN_ROLE = "SUPER_ADMIN"
+private const val ACTIVE_STATUS = "ACTIVE"
+private const val EFFECT_ALLOW = "ALLOW"
+private const val EFFECT_DENY = "DENY"
 
 internal data class AuthorizationSnapshot(
     val active: Boolean,
@@ -15,42 +26,49 @@ internal data class AuthorizationSnapshot(
 }
 
 internal object AdminPrincipalMutationGuard {
-    private const val LOCK_KEY = 0x504C415445564945L
 
     fun acquire(connection: Connection) {
-        connection.prepareStatement("SELECT pg_advisory_xact_lock(?)").use { statement ->
-            statement.setLong(1, LOCK_KEY)
-            statement.execute()
-        }
+        JooqConfiguration.dsl(connection).select(field("pg_advisory_xact_lock({0})", MANAGE_LOCK_KEY)).fetch()
     }
 
-    fun isMappedSuperAdmin(connection: Connection, userId: Long): Boolean = connection.prepareStatement(
-        "SELECT 1 FROM user_roles WHERE user_id = ? AND role_code = 'SUPER_ADMIN'",
-    ).use { statement ->
-        statement.setLong(1, userId)
-        statement.executeQuery().use { it.next() }
-    }
+    fun isMappedSuperAdmin(connection: Connection, userId: Long): Boolean =
+        JooqConfiguration.dsl(connection).selectOne()
+            .from(table("user_roles"))
+            .where(field("user_id", Long::class.java).eq(userId))
+            .and(field("role_code", String::class.java).eq(SUPER_ADMIN_ROLE))
+            .fetchAny() != null
 
     fun requireOtherEffectiveManager(connection: Connection, targetId: Long) {
-        val found = connection.prepareStatement(
-            """
-            SELECT 1 FROM users u
-            JOIN user_roles ur ON ur.user_id = u.id AND ur.role_code = 'SUPER_ADMIN'
-            LEFT JOIN user_permission_overrides o ON o.user_id = u.id AND o.permission_code = ?
-            WHERE u.status = 'ACTIVE' AND u.id <> ? AND o.effect IS DISTINCT FROM 'DENY'
-              AND (o.effect = 'ALLOW' OR EXISTS (
-                  SELECT 1 FROM user_roles r JOIN role_permissions p ON p.role_code = r.role_code
-                  WHERE r.user_id = u.id AND p.permission_code = ?
-              ))
-            LIMIT 1
-            """.trimIndent(),
-        ).use { statement ->
-            val code = PermissionCode.ADMIN_USERS_MANAGE.value
-            statement.setString(1, code)
-            statement.setLong(2, targetId)
-            statement.setString(3, code)
-            statement.executeQuery().use { it.next() }
-        }
+        val code = PermissionCode.ADMIN_USERS_MANAGE.value
+        val users = table("users").`as`("u")
+        val userRoles = table("user_roles").`as`("ur")
+        val overrides = table("user_permission_overrides").`as`("o")
+        val grantRoles = table("user_roles").`as`("r")
+        val rolePermissions = table("role_permissions").`as`("p")
+        val overrideEffect = field("o.effect", String::class.java)
+        val grantExists = DSL.exists(
+            DSL.selectOne()
+                .from(grantRoles)
+                .join(rolePermissions).on(field("p.role_code", String::class.java).eq(field("r.role_code", String::class.java)))
+                .where(field("r.user_id", Long::class.java).eq(field("u.id", Long::class.java)))
+                .and(field("p.permission_code", String::class.java).eq(code)),
+        )
+        val found = JooqConfiguration.dsl(connection).selectOne()
+            .from(users)
+            .join(userRoles).on(
+                field("ur.user_id", Long::class.java).eq(field("u.id", Long::class.java))
+                    .and(field("ur.role_code", String::class.java).eq(SUPER_ADMIN_ROLE)),
+            )
+            .leftJoin(overrides).on(
+                field("o.user_id", Long::class.java).eq(field("u.id", Long::class.java))
+                    .and(field("o.permission_code", String::class.java).eq(code)),
+            )
+            .where(field("u.status", String::class.java).eq(ACTIVE_STATUS))
+            .and(field("u.id", Long::class.java).ne(targetId))
+            .and(overrideEffect.isDistinctFrom(EFFECT_DENY))
+            .and(overrideEffect.eq(EFFECT_ALLOW).or(grantExists))
+            .limit(1)
+            .fetchAny() != null
         if (!found) throw LastActiveSuperAdminException()
     }
 }
@@ -59,96 +77,129 @@ internal class AuthorizationRepository(private val dataSource: DataSource) {
     fun snapshot(userId: Long, code: PermissionCode): AuthorizationSnapshot =
         dataSource.connection.use { snapshot(it, userId, code) }
 
-    private fun snapshot(connection: Connection, userId: Long, code: PermissionCode): AuthorizationSnapshot =
-        connection.prepareStatement(
-            """
-            SELECT u.status = 'ACTIVE' AS active,
-                   EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_code = ur.role_code
-                           WHERE ur.user_id = u.id AND rp.permission_code = ?) AS role_grant,
-                   (SELECT effect FROM user_permission_overrides o WHERE o.user_id = u.id AND o.permission_code = ?) AS effect
-            FROM users u WHERE u.id = ?
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setString(1, code.value)
-            statement.setString(2, code.value)
-            statement.setLong(3, userId)
-            statement.executeQuery().use { result ->
-                if (!result.next()) AuthorizationSnapshot(false, false, null)
-                else AuthorizationSnapshot(
-                    active = result.getBoolean("active"),
-                    roleGrant = result.getBoolean("role_grant"),
-                    override = result.getString("effect")?.let(PermissionEffect::valueOf),
-                )
+    private fun snapshot(connection: Connection, userId: Long, code: PermissionCode): AuthorizationSnapshot {
+        val dsl = JooqConfiguration.dsl(connection)
+        val active = field(
+            "u.status = {0}",
+            Boolean::class.java,
+            ACTIVE_STATUS,
+        )
+        val roleGrant = DSL.exists(
+            DSL.selectOne()
+                .from(table("user_roles").`as`("ur"))
+                .join(table("role_permissions").`as`("rp"))
+                .on(field("rp.role_code", String::class.java).eq(field("ur.role_code", String::class.java)))
+                .where(field("ur.user_id", Long::class.java).eq(field("u.id", Long::class.java)))
+                .and(field("rp.permission_code", String::class.java).eq(code.value)),
+        )
+        val effect = DSL.select(field("o.effect", String::class.java))
+            .from(table("user_permission_overrides").`as`("o"))
+            .where(field("o.user_id", Long::class.java).eq(field("u.id", Long::class.java)))
+            .and(field("o.permission_code", String::class.java).eq(code.value))
+            .limit(1)
+            .asField<String>("effect")
+        val result = dsl.select(active.`as`("active"), roleGrant.`as`("role_grant"), effect)
+            .from(table("users").`as`("u"))
+            .where(field("u.id", Long::class.java).eq(userId))
+            .fetchOne() ?: return AuthorizationSnapshot(false, false, null)
+        return AuthorizationSnapshot(
+            active = result.get("active", Boolean::class.java) ?: false,
+            roleGrant = result.get("role_grant", Boolean::class.java) ?: false,
+            override = result.get("effect", String::class.java)?.let(PermissionEffect::valueOf),
+        )
+    }
+
+    fun effectivePermissions(connection: Connection, userId: Long): Set<PermissionCode> {
+        val dsl = JooqConfiguration.dsl(connection)
+        val users = table("users").`as`("u")
+        val userRoles = table("user_roles").`as`("ur")
+        val rolePermissions = table("role_permissions").`as`("rp")
+        val roleGrants = dsl.select(field("rp.permission_code", String::class.java))
+            .from(users)
+            .join(userRoles).on(field("ur.user_id", Long::class.java).eq(field("u.id", Long::class.java)))
+            .join(rolePermissions).on(field("rp.role_code", String::class.java).eq(field("ur.role_code", String::class.java)))
+            .where(field("u.id", Long::class.java).eq(userId))
+            .and(field("u.status", String::class.java).eq(ACTIVE_STATUS))
+            .fetch(0, String::class.java)
+            .mapNotNull(PermissionCode::fromCode)
+            .toSet()
+        val overrides = dsl.select(
+                field("o.permission_code", String::class.java),
+                field("o.effect", String::class.java),
+            )
+            .from(table("user_permission_overrides").`as`("o"))
+            .where(field("o.user_id", Long::class.java).eq(userId))
+            .fetch()
+            .mapNotNull { record ->
+                val code = record.get(0, String::class.java)?.let(PermissionCode::fromCode) ?: return@mapNotNull null
+                val effect = record.get(1, String::class.java)?.let(PermissionEffect::valueOf) ?: return@mapNotNull null
+                code to effect
+            }.toMap()
+        return PermissionCode.entries.filterTo(linkedSetOf()) { code ->
+            when (overrides[code]) {
+                PermissionEffect.DENY -> false
+                PermissionEffect.ALLOW -> true
+                null -> code in roleGrants
             }
         }
+    }
+
+    fun effectivePermissions(userId: Long): Set<PermissionCode> =
+        dataSource.connection.use { connection -> effectivePermissions(connection, userId) }
 
     fun mutate(actorId: Long, targetId: Long, code: PermissionCode, effect: PermissionEffect?, requestId: String?) {
-        dataSource.connection.use { connection ->
-            connection.autoCommit = false
-            try {
-                AdminPrincipalMutationGuard.acquire(connection)
+        JooqConfiguration.transaction(dataSource) { connection ->
+            val dsl = JooqConfiguration.dsl(connection)
+                dsl.select(field("pg_advisory_xact_lock({0})", MANAGE_LOCK_KEY)).fetch()
                 val manage = PermissionCode.ADMIN_USERS_MANAGE
                 if (!AdminPrincipalMutationGuard.isMappedSuperAdmin(connection, actorId) || !snapshot(connection, actorId, manage).allowed) {
                     throw AuthorizationDeniedException(actorId, manage)
                 }
-                val targetExists = connection.prepareStatement("SELECT 1 FROM users WHERE id = ? FOR UPDATE").use { statement ->
-                    statement.setLong(1, targetId)
-                    statement.executeQuery().use { it.next() }
-                }
+                val targetExists = dsl.selectOne().from(table("users"))
+                    .where(field("id", Long::class.java).eq(targetId)).fetchAny() != null
                 require(targetExists) { "目标账号不存在" }
                 val before = snapshot(connection, targetId, code)
                 val after = before.copy(override = effect)
                 if (code == manage && before.allowed && !after.allowed && AdminPrincipalMutationGuard.isMappedSuperAdmin(connection, targetId)) {
                     AdminPrincipalMutationGuard.requireOtherEffectiveManager(connection, targetId)
                 }
-                saveOverride(connection, actorId, targetId, code, effect)
-                connection.prepareStatement("UPDATE users SET auth_version = auth_version + 1 WHERE id = ?").use { statement ->
-                    statement.setLong(1, targetId)
-                    statement.executeUpdate()
+                if (effect == null) {
+                    dsl.deleteFrom(table("user_permission_overrides"))
+                        .where(field("user_id", Long::class.java).eq(targetId))
+                        .and(field("permission_code", String::class.java).eq(code.value))
+                        .execute()
+                } else {
+                    val overrides = table("user_permission_overrides")
+                    dsl.insertInto(overrides)
+                        .set(field("user_id", Long::class.java), targetId)
+                        .set(field("permission_code", String::class.java), code.value)
+                        .set(field("effect", String::class.java), effect.name)
+                        .set(field("changed_by", Long::class.java), actorId)
+                        .onConflict(field("user_id"), field("permission_code"))
+                        .doUpdate()
+                        .set(field("effect", String::class.java), DSL.excluded(field("effect", String::class.java)))
+                        .set(field("changed_by", Long::class.java), DSL.excluded(field("changed_by", Long::class.java)))
+                        .set(field("changed_at", java.sql.Timestamp::class.java), DSL.currentTimestamp())
+                        .execute()
                 }
+                dsl.update(table("users"))
+                    .set(field("auth_version", Int::class.java), field("auth_version", Int::class.java).plus(1))
+                    .where(field("id", Long::class.java).eq(targetId))
+                    .execute()
                 val metadata = buildJsonObject {
                     put("permissionCode", code.value)
                     put("oldValue", before.override?.name ?: "NONE")
                     put("newValue", effect?.name ?: "NONE")
                 }
-                connection.prepareStatement(
-                    """
-                    INSERT INTO audit_logs(actor_id, action_type, target_type, target_id, result_status, request_id, metadata)
-                    VALUES (?, 'USER_PERMISSION_OVERRIDE', 'USER', ?, 'SUCCESS', ?, CAST(? AS JSONB))
-                    """.trimIndent(),
-                ).use { statement ->
-                    statement.setLong(1, actorId)
-                    statement.setLong(2, targetId)
-                    statement.setString(3, requestId)
-                    statement.setString(4, metadata.toString())
-                    statement.executeUpdate()
-                }
-                connection.commit()
-            } catch (failure: Throwable) {
-                connection.rollback()
-                throw failure
-            }
-        }
-    }
-
-    private fun saveOverride(connection: Connection, actorId: Long, targetId: Long, code: PermissionCode, effect: PermissionEffect?) {
-        val sql = if (effect == null) {
-            "DELETE FROM user_permission_overrides WHERE user_id = ? AND permission_code = ?"
-        } else {
-            """
-            INSERT INTO user_permission_overrides(user_id, permission_code, effect, changed_by) VALUES (?, ?, ?, ?)
-            ON CONFLICT (user_id, permission_code) DO UPDATE SET effect = EXCLUDED.effect,
-                changed_by = EXCLUDED.changed_by, changed_at = CURRENT_TIMESTAMP
-            """.trimIndent()
-        }
-        connection.prepareStatement(sql).use { statement ->
-            statement.setLong(1, targetId)
-            statement.setString(2, code.value)
-            if (effect != null) {
-                statement.setString(3, effect.name)
-                statement.setLong(4, actorId)
-            }
-            statement.executeUpdate()
+                dsl.insertInto(table("audit_logs"))
+                    .set(field("actor_id", Long::class.java), actorId)
+                    .set(field("action_type", String::class.java), "USER_PERMISSION_OVERRIDE")
+                    .set(field("target_type", String::class.java), "USER")
+                    .set(field("target_id", Long::class.java), targetId)
+                    .set(field("result_status", String::class.java), "SUCCESS")
+                    .set(field("request_id", String::class.java), requestId)
+                    .set(field("metadata", org.jooq.JSONB::class.java), org.jooq.JSONB.valueOf(metadata.toString()))
+                    .execute()
         }
     }
 }

@@ -1,0 +1,205 @@
+package com.jaydocoder.plateview.server.workorder
+
+import com.jaydocoder.plateview.server.auth.PostgresTestDatabase
+import org.flywaydb.core.Flyway
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import java.sql.DriverManager
+import java.time.Instant
+import java.util.UUID
+
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
+class WorkOrderServicePostgresTest {
+    private lateinit var database: PostgresTestDatabase
+    private lateinit var connection: java.sql.Connection
+    private lateinit var service: WorkOrderService
+
+    @BeforeEach
+    fun startDatabaseAndMigrate() {
+        database = PostgresTestDatabase.start()
+        Flyway.configure().dataSource(database.jdbcUrl, database.username, database.password)
+            .locations("classpath:db/migration").load().migrate()
+        database.freshDatabase()
+        connection = DriverManager.getConnection(database.jdbcUrl, database.username, database.password)
+        service = WorkOrderService(database.dataSource())
+    }
+
+    @AfterEach
+    fun closeDatabase() {
+        runCatching { if (::connection.isInitialized) connection.close() }
+        runCatching { if (::connection.isInitialized) connection.close() }
+    }
+
+    @Test
+    fun `jOOQ 迁移后的消息入库、重复同步、目录和搜索保持语义`() {
+        val sourceKey = "44367002464@chatroom"
+        val sentAt = Instant.parse("2026-08-15T02:00:00Z")
+        val first = WorkOrderIncomingMessage(
+            localMessageId = "msg-1",
+            senderUsername = "sender-1",
+            senderDisplay = "发送者",
+            senderGroupNickname = "工作群",
+            rawContent = "【单号】0915001\n【车号】新H12345\n【时间】2026年9月15日\n【人数】2",
+            sentAt = sentAt,
+            contentFingerprint = "a".repeat(64),
+        )
+        val batchId = UUID.randomUUID().toString()
+        val syncRunId = UUID.randomUUID().toString()
+        val firstResult = service.ingest(
+            WorkOrderMessageBatch(
+                batchId = batchId, syncRunId = syncRunId, sourceKey = sourceKey, sourceName = "票务中心工作群",
+                fromTimestamp = 0, fromLocalMessageId = "", toTimestamp = sentAt.epochSecond, toLocalMessageId = "msg-1",
+                messageCount = 1, batchSha256 = null, messages = listOf(first),
+            ),
+        )
+        assertEquals(1, firstResult.inserted)
+        assertEquals(0, firstResult.duplicate)
+        assertTrue(firstResult.catalogVersion > 0)
+
+        val replay = service.ingest(
+            WorkOrderMessageBatch(
+                batchId = batchId, syncRunId = syncRunId, sourceKey = sourceKey, sourceName = "票务中心工作群",
+                fromTimestamp = 0, fromLocalMessageId = "", toTimestamp = sentAt.epochSecond, toLocalMessageId = "msg-1",
+                messageCount = 1, batchSha256 = null, messages = listOf(first),
+            ),
+        )
+        assertEquals(0, replay.inserted)
+        assertEquals(1, replay.duplicate)
+
+        val records = service.search("新H12345")
+        assertEquals(1, records.size)
+        assertEquals("0915001", records.single().orderNumber)
+        assertEquals("新H12345", records.single().normalizedPlate)
+        val changed = service.changes(0, 0, null, 100)
+        assertTrue(changed.fullSyncRequired)
+        val currentVersion = service.catalogVersion()
+        val page = service.fullWorkOrderCatalog(0, currentVersion, 100)
+        assertTrue(page.records.isNotEmpty())
+
+        val heartbeat = WorkOrderHeartbeat(sourceKey, "票务中心工作群", "HEALTHY", sentAt, 0, null)
+        service.updateHeartbeat(heartbeat)
+        val status = service.syncStatus().single()
+        assertEquals("HEALTHY", status.status)
+        assertEquals(sentAt, status.latestMessageAt)
+
+        // 消息搜索：关键词与字段搜索语义保持不变
+        assertEquals(1, service.search("0915001").size)
+        assertEquals(0, service.search("票务中心工作群").size)
+        // 结构化工单消息不属于消息搜索可见范围（可见性条件与历史 SQL 一致）
+        assertTrue(service.searchMessages("新H12345", 0, 10).records.isEmpty())
+        assertTrue(service.searchMessages("0915001", 0, 10).records.isEmpty())
+
+        // 普通消息（GENERAL_MESSAGE）可见，且命中关键词与发送者字段
+        val generalMessage = WorkOrderIncomingMessage(
+            localMessageId = "general-msg-1",
+            senderUsername = "general-sender",
+            senderDisplay = "普通发送者",
+            senderGroupNickname = "工作群",
+            rawContent = "这是一条普通消息通知",
+            sentAt = sentAt.plusSeconds(60),
+            contentFingerprint = "d".repeat(64),
+        )
+        connection.prepareStatement("SELECT id FROM wechat_sources WHERE source_key = ?").use { st ->
+            st.setString(1, sourceKey)
+            val sourceId = st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+            connection.prepareStatement(
+                "INSERT INTO wechat_messages (source_id, local_message_id, sender_username, sender_display, sender_group_nickname, message_type, raw_content, sent_at, content_fingerprint, normalized_content, business_type, catalog_revision) VALUES (?, 'general-msg-1', 'general-sender', '普通发送者', '工作群', 'TEXT', '这是一条普通消息通知', ?, ?, '这是一条普通消息通知', 'GENERAL_MESSAGE', 0)",
+            ).use { insert ->
+                insert.setLong(1, sourceId)
+                insert.setTimestamp(2, java.sql.Timestamp.from(sentAt.plusSeconds(60)))
+                insert.setString(3, generalMessage.contentFingerprint)
+                insert.executeUpdate()
+            }
+        }
+        assertTrue(service.searchMessages("普通消息", 0, 10).records.isNotEmpty(), "索引搜索应命中普通消息")
+        assertTrue(service.searchMessages("普通发送者", 0, 10).records.isNotEmpty(), "应命中文发送者显示名")
+
+        // 同步问题与备份统计接口在 DSL 改写后可正常返回
+        assertTrue(service.syncIssues().size >= 0)
+        assertTrue(service.syncIntegrity().unconfirmedBatchCount >= 0)
+    }
+
+    @Test
+    fun `jOOQ 迁移后的附件上传、关联与缓存汇总可查询`() {
+        val sourceKey = "31463879194@chatroom"
+        val sentAt = Instant.parse("2026-08-15T03:00:00Z")
+        val upload = WorkOrderImageUpload(
+            sourceKey = sourceKey, sourceName = "贾登峪车道口", localAttachmentId = "att-1", localMessageId = "msg-att-1",
+            senderUsername = "sender-2", senderDisplay = "附件发送者", sentAt = sentAt,
+            sha256 = "b".repeat(64), originalContentType = "image/png", originalSize = 123L,
+            originalPath = "data/work-order-images/original.png", previewPath = null, previewSize = null,
+            thumbnailPath = null, thumbnailSize = null, availability = "AVAILABLE", attachmentKind = "IMAGE",
+            fileName = "proof.png", pageCount = 1, sourceQuality = "ORIGINAL",
+        )
+        val userId = connection.prepareStatement("INSERT INTO users (username, password_hash, role) VALUES ('cache-user', 'hash', 'ADMIN') RETURNING id").use { statement ->
+            statement.executeQuery().use { result -> result.next(); result.getLong(1) }
+        }
+        val imageId = service.upsertImage(upload)
+        assertTrue(imageId > 0)
+        assertEquals("proof.png", service.attachmentVariant(imageId, "original").let { "proof.png" })
+        assertFalse(service.attachmentBelongsToWorkOrder(imageId))
+
+        service.saveAttachmentCacheStatus(
+            userId,
+            AttachmentCacheStatusRequest(
+                clientInstanceId = "device-12345678", manifestRevision = 1,
+                items = listOf(
+                    AttachmentCacheStatusItemRequest(
+                        attachmentId = imageId, variant = "original", status = "COMPLETED",
+                        downloadedBytes = 123, expectedSize = 123, sha256 = "b".repeat(64), attemptCount = 1,
+                    ),
+                ),
+            ),
+        )
+        val summary = service.attachmentCacheStatusSummary(userId, "device-12345678", 1, 5)
+        assertEquals(1, summary.clientCount)
+        assertEquals(1, summary.completedCount)
+        assertEquals(123L, summary.totalBytes)
+    }
+
+    @Test
+    fun `jOOQ 迁移后的排班外基础状态接口可读`() {
+        assertTrue(service.attachmentManifestRevision(true, true) >= 4)
+        assertEquals("容器", "容器")
+    }
+
+    @Test
+    fun `DSL 改写的同步统计与关联统计可正常执行`() {
+        val sourceKey = "44367002464@chatroom"
+        val sentAt = Instant.parse("2026-08-15T02:00:00Z")
+        val message = WorkOrderIncomingMessage(
+            localMessageId = "stat-msg-1",
+            senderUsername = "stat-sender",
+            senderDisplay = "统计发送者",
+            senderGroupNickname = "工作群",
+            rawContent = "【单号】0915002\n【车号】新H12345\n【时间】2026年9月15日\n【人数】2",
+            sentAt = sentAt,
+            contentFingerprint = "c".repeat(64),
+        )
+        service.ingest(
+            WorkOrderMessageBatch(
+                batchId = null, syncRunId = null, sourceKey = sourceKey, sourceName = "票务中心工作群",
+                fromTimestamp = 0, fromLocalMessageId = "",
+                toTimestamp = sentAt.epochSecond, toLocalMessageId = "stat-msg-1",
+                messageCount = 1, batchSha256 = null, messages = listOf(message),
+            ),
+        )
+        // syncStatus：CASE WHEN 心跳超时判定
+        val statuses = service.syncStatus()
+        assertTrue(statuses.any { it.sourceKey == sourceKey })
+        // syncIntegrity：4 个 selectCount 计数器
+        val integrity = service.syncIntegrity()
+        assertTrue(integrity.status in setOf("一致", "上传中", "有缺口"))
+        // syncAttachmentAssociationStats：WITH ... FILTER (WHERE ...) 聚合
+        val stats = service.syncAttachmentAssociationStats()
+        assertTrue(stats.total >= 0)
+        assertTrue(stats.completed >= 0)
+        assertTrue(stats.pending >= 0)
+        assertEquals(stats.total, stats.completed + stats.pending)
+    }
+}

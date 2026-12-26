@@ -5,6 +5,8 @@ import com.jaydocoder.plateview.server.infrastructure.database.configureDatabase
 import com.jaydocoder.plateview.server.admin.configureAdminManagementFeature
 import com.jaydocoder.plateview.server.auth.configureAuthenticationFeature
 import com.jaydocoder.plateview.server.infrastructure.web.configureErrorHandling
+import com.jaydocoder.plateview.server.infrastructure.web.configureMdcPropagation
+import com.jaydocoder.plateview.server.infrastructure.web.configureOpenApi
 import com.jaydocoder.plateview.server.infrastructure.web.configureRequestContext
 import com.jaydocoder.plateview.server.infrastructure.web.configureRequestObservability
 import com.jaydocoder.plateview.server.infrastructure.web.configureSentry
@@ -32,6 +34,7 @@ fun Application.module() {
     configureCatalogChangeLogMaintenance()
     configureSentry()
     configureRequestContext()
+    configureMdcPropagation()
     configureRequestObservability()
     configureErrorHandling()
 
@@ -40,6 +43,7 @@ fun Application.module() {
     }
     install(PartialContent)
 
+    configureOpenApi()
     configureAuthenticationFeature()
     configureClientPolicyFeature()
     configureImportPreviewFeature()
@@ -48,12 +52,6 @@ fun Application.module() {
     configureScheduleFeature()
     configureAdminManagementFeature()
     configureWorkOrderFeature()
-
-    routing {
-        get("/health") {
-            call.respond(HttpStatusCode.OK, HealthResponse(status = "ok"))
-        }
-    }
 }
 
 @Serializable

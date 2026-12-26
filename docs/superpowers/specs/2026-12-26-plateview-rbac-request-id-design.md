@@ -2,39 +2,41 @@
 
 ## 状态与范围
 
-- 状态：待用户审阅；本文获认可后再制定独立实施计划。
-- 本规格只定义服务端授权与请求关联 ID，不实施代码或数据库变更。
+- 状态：已采纳，按当前实现同步更新。
+- 本文定义服务端授权、请求关联 ID、jOOQ 迁移、JSON 观测和 OpenAPI 接入的当前设计。
 - 保持 Ktor 3.1.3、PostgreSQL、HikariCP、Flyway、现有 JWT 和客户端 `X-Request-ID` 兼容契约。
-- 不调整 Android 本地缓存、微信采集同步架构或服务器部署。
-- 目标是让主管理员为不同账号分配可解释、可审计的功能权限，并将内部数字请求编号与分布式追踪 ID 分开。
+- 不调整 Android 本地缓存、微信采集同步架构或服务器部署方式。
+- 生产 contract migration 仍需独立审批，不在本文默认授权范围内。
 
 ## 已确认的设计决策
 
 1. 每个用户有且仅有一个基础角色：`USER`、`ADMIN`、`SUPER_ADMIN`。
 2. `SUPER_ADMIN` 可为单个账号增加或限制权限；用户级覆盖使用显式 `ALLOW` / `DENY`，`DENY` 优先于角色继承权限。
-3. `ADMIN` 保留常规管理工作台能力；账号权限管理、微信重构、全员统计等高危能力仅由 `SUPER_ADMIN` 默认拥有。
-4. 内部 `requestId` 优先试验 PostgreSQL sequence 号段分配；`traceId` 独立采用 W3C 128 位 trace ID。
-5. 号段内 ID 不承诺跨实例按实际请求时间严格递增；请求编号仅用于日志关联，不作安全凭证或业务主键。
+3. `ADMIN` 保留常规管理工作台能力；账号权限管理、微信重构、全员统计等高危能力由权限点和显式角色授权控制。
+4. 内部 `requestId` 采用 PostgreSQL sequence/号段分配接口和 W3C 128 位 `traceId`；号段可跳号，不保证跨实例按请求时间严格排序。
+5. 数据库访问统一使用 jOOQ 3.19.18；服务端不新增手写 JDBC SQL，codegen 只连接隔离 PostgreSQL。
+6. JSON 日志、MDC、Sentry 标签和 OpenAPI/Swagger 均以当前实现为基线。
 
-## 现状与约束
+## 当前实现边界
 
-当前服务端在多个路由和 SQL 中以 `users.role`、用户名 `admin`、多个布尔字段共同决定授权。旧字段为 `schedule_access_enabled`、`wechat_work_order_access_enabled`、`other_long_term_access_enabled`、`resident_remarks_access_enabled`；`update_policy` 是业务策略，不属于授权。
-
-现有 UI 已区分普通管理员与主管理员：普通 `ADMIN` 可以进入管理工作台，但微信重构界面受主管理员标识控制；账号角色/状态维护的 UI 也对主管理员账号设为只读。授权结果必须由服务端判定，前端标识仅控制展示。
-
-现有排班权限还依赖启用的 `schedule_participants` 关系。因此 `schedule.read` 不能替代参与者关系检查。车辆列表和详情仍须沿用车辆分类、状态及字段脱敏规则。数据库当前迁移到 V53；上线映射前须在目标数据库核对全部用户数据，不能用本地单用户样本推断全量映射。
+- 旧字段 `schedule_access_enabled`、`wechat_work_order_access_enabled`、`other_long_term_access_enabled`、`resident_remarks_access_enabled` 保留兼容期兼容列；响应字段由有效权限投影，不能直接作为最终授权真值。
+- `update_policy` 是客户端更新策略，不属于授权。
+- 排班权限还依赖启用的 `schedule_participants` 关系；`schedule.read` 不能替代参与者关系检查。
+- 车辆列表和详情继续执行车辆分类、状态、长期车辆/居民备注权限和字段脱敏。
+- 数据库当前迁移到 V55；生产数据映射和旧列删除不由 V54/V55 自动完成。
+- UI 已区分普通管理员和主管理员展示入口；最终授权以服务端 `AuthorizationService` 为准。
 
 ## 授权模型
 
 ### 基础角色语义
 
-- `USER`：个人账号能力及其已授权的业务读取功能；不进入 `/admin` 工作台。
-- `ADMIN`：进入常规 `/admin` 工作台，执行普通管理能力；不自动获得主管理权限。
+- `USER`：个人账号能力及其已显式授权的业务读取功能；不进入 `/admin` 工作台。
+- `ADMIN`：进入常规 `/admin` 工作台并执行普通管理能力；不自动获得主管理权限。
 - `SUPER_ADMIN`：拥有常规管理员能力，并可管理角色与权限、执行受控的微信重构、查看全员统计及其他明确标为高危的系统管理操作。
 
 角色代码稳定且不可由客户端提交为授权凭证。用户状态不是角色：`DISABLED` 用户即使保留角色和授权记录也必须被拒绝。
 
-### 权限目录建议
+### 权限目录
 
 | 权限代码 | 语义 |
 |---|---|
@@ -53,73 +55,74 @@
 | `statistics.read_all` | 查询全员统计范围；普通用户仍只允许自己的范围 |
 | `client_policy.manage` | 管理客户端运行策略及 API/更新端点 |
 
-权限点须按服务端实际路由盘点后定稿；表格不是允许遗漏既有受保护路由的理由。新增权限默认拒绝，必须显式加入角色权限和测试。
+新增权限默认拒绝，必须显式加入角色权限、用户覆盖和测试。
 
 ### 用户级权限覆盖与计算
 
-授权数据建议以角色、权限目录、角色权限关联、用户权限覆盖四类记录表达。每用户只绑定一个基础角色；用户覆盖以 `(user_id, permission_id)` 唯一，效应为 `ALLOW` 或 `DENY`，并记录创建/修改者与时间。
+授权数据以角色、权限目录、角色权限关联和用户权限覆盖四类记录表达。每用户只绑定一个基础角色；用户覆盖以 `(user_id, permission_code)` 唯一，效应为 `ALLOW` 或 `DENY`，并记录修改者和时间。
 
-判定顺序：停用用户一律拒绝；若存在用户 `DENY` 则拒绝；否则若存在用户 `ALLOW` 则允许；否则按基础角色权限判定；没有匹配授权一律拒绝。领域约束（如排班参与者关系、车辆字段脱敏）在权限点通过后继续执行。
+判定顺序：停用用户一律拒绝；若存在用户 `DENY` 则拒绝；否则若存在用户 `ALLOW` 则允许；否则按基础角色权限判定；没有匹配授权一律拒绝。领域约束在权限点通过后继续执行。
 
-主管理员界面应展示“角色继承权限”和“用户覆盖权限”两层，允许对单个账号加/减能力并说明来源。禁止普通管理员修改用户角色或覆盖项。所有权限变更均由服务端校验并写审计。
+主管理员界面展示“角色继承权限”和“用户覆盖权限”两层。所有权限变更由服务端校验并写审计。
 
 ### 主管理员保护
 
-主管理员身份必须来自数据库受保护授权关系，不由用户名决定。只允许具备 `admin.users.manage` 且属于受保护管理角色的操作者调整权限。必须保证至少一个 ACTIVE 的 `SUPER_ADMIN`；阻止自我降级/停用、移除最后一个主管理员，以及普通 `ADMIN` 给自己或他人授予 `SUPER_ADMIN`。相关检查须在事务内锁定并验证，避免并发操作造成最后一个主管理员被移除。
+主管理员身份来自数据库受保护授权关系，不由用户名单独决定。只允许具备 `admin.users.manage` 且属于受保护管理角色的操作者调整权限。必须保证至少一个 ACTIVE 的 `SUPER_ADMIN`；阻止自我降级/停用、移除最后一个主管理员，以及普通 `ADMIN` 转让主管理员能力。相关检查在事务内锁定并验证，避免并发操作造成最后一个主管理员被移除。
 
-每次角色或覆盖变更至少记录操作者、目标用户、权限代码、旧值、新值、请求关联 ID、时间和成功/拒绝结果；敏感审计不可由普通管理员删除或篡改。
+每次权限覆盖变更至少记录操作者、目标用户、权限代码、旧值、新值、请求关联 ID、时间和成功/拒绝结果；敏感审计不可由普通管理员删除或篡改。
 
 ## 旧字段兼容与迁移
 
-旧字段迁移到新权限点的初始映射建议为：`schedule_access_enabled` → `schedule.read`；`wechat_work_order_access_enabled` → `workorder.read`；`other_long_term_access_enabled` → `vehicle.long_term.read`；`resident_remarks_access_enabled` → `vehicle.resident_remarks.read`。这只是候选映射，必须以目标数据库逐用户统计和现有 API/UI 语义核对为准。不得把 `update_policy` 放入授权迁移。
+旧字段候选映射：`schedule_access_enabled` → `schedule.read`；`wechat_work_order_access_enabled` → `workorder.read`；`other_long_term_access_enabled` → `vehicle.long_term.read`；`resident_remarks_access_enabled` → `vehicle.resident_remarks.read`。候选映射必须按目标数据库逐用户差异报告核实，不得把 `update_policy` 放入授权迁移。
 
-迁移按 expand → backfill → compare → switch → contract：先新增授权目录/关联结构并种入三个角色；建立受保护主管理员身份；由现有数据回填基础角色和用户覆盖；对每个用户计算旧判定与新判定差异；未解释差异形成清单并阻断切换；无差异后切换服务端授权；客户端升级稳定后旧响应布尔字段才由新模型派生并最终移除旧字段。
-
-需特别核对现有的 `ADMIN` 账号是否应映射为 `ADMIN` 还是 `SUPER_ADMIN`，以及非 `admin` 管理员已拥有的账号管理、微信、统计或排班能力。不能仅凭角色名称或用户名推定。首个迁移不得自动把所有 `ADMIN` 提升到 `SUPER_ADMIN`，也不得因缺少旧布尔值而静默撤销可见能力。
+迁移按 expand → backfill → compare → switch → contract 进行：V54 只扩展授权目录和关系结构，V55 增加刷新会话 `auth_version` 绑定；生产 backfill、差异报告审批和旧列 contract migration 必须另行执行和审批。不得自动把所有 `ADMIN` 提升到 `SUPER_ADMIN`，也不得因缺少旧布尔值静默撤销可见能力。
 
 ## 权限变更即时生效
 
-当前 JWT 校验已依据用户状态、角色和 `auth_version` 校验令牌。权限角色/覆盖变更应递增用户授权版本或采用等效失效机制，使旧令牌不能继续携带过期授权；授权判断应读取可信服务端上下文。若增加权限缓存，缓存键须包含用户 ID 与授权版本，变更事务提交后同步失效。不得只依赖客户端隐藏导航或等待长寿命 access token 自然过期。
+JWT 校验依据用户状态、角色和 `auth_version` 校验令牌。权限角色/覆盖变更递增用户 `auth_version`，刷新会话绑定该版本，旧刷新会话不能继续使用旧授权；授权判断应从可信服务端上下文读取。若增加权限缓存，缓存键须包含用户 ID 与授权版本，变更提交后同步失效。
 
-兼容期的旧 API 布尔字段应从有效权限计算派生，避免双写两套真值。Android/Web 消费方必须有兼容测试；本规格不要求改动 Android 本地缓存架构。
+兼容期的旧 API 布尔字段从有效权限计算派生，避免双写两套真值。Android/Web 消费方保持兼容测试；不改变 Android 本地缓存架构。
 
 ## 请求标识设计
 
 ### 标识职责与兼容
 
-- `requestId`：服务端生成的正整数，主要面向运维人员沟通和日志关联；与数据库主键、授权凭证无关。
+- `requestId`：服务端用于日志关联和内部追踪；与数据库主键、授权凭证无关。
 - `traceId`：W3C Trace Context 128 位 trace ID，用于跨服务追踪；不由客户端 `X-Request-ID` 覆盖。
-- `X-Request-ID`：合法客户端值按既有兼容规则接受并回传；非法或超长值忽略，内部仍生成独立 `requestId`。响应字段若扩展 `requestId` / `traceId`，先核对 Android/Web 反序列化兼容性。
+- `X-Request-ID`：合法客户端值按既有兼容规则接受并回传；非法或超长值忽略，内部仍生成独立 `requestId`。
+- 日志、MDC、Sentry 分别记录 `requestId` 与 `traceId`；响应兼容字段不在未验证前改变 Android/Web 反序列化契约。
 
 ### PostgreSQL sequence 号段
 
-优先 POC 验证在 PostgreSQL 中原子领取号段，应用实例进程启动时一次领取 `[start, end]`，本地原子计数器从 `start` 分配到 `end`；耗尽后再领取。不同实例依靠数据库序列/原子更新确保号段不重叠；一个进程不得同时由多个分配器共享同一段。
+应用通过 PostgreSQL sequence/号段接口领取 `[start, end]`，本地原子计数器从 `start` 分配到 `end`；耗尽后再领取。不同实例依靠数据库序列/原子更新确保号段不重叠；允许因进程崩溃、扩容或重启产生跳号，不回收已领取但未用完的号段。数据库不可用且本地号段耗尽时不得回退到可能重复的随机数字算法。
 
-允许因进程崩溃、扩容或重启产生跳号，不承诺无间断连续；禁止回收已领取但未用完的号段。数据库不可用且本地号段耗尽时，不得回退到可能重复的随机数字算法：应明确选择拒绝生成内部数字 ID 或保持可关联的受控服务降级策略，并保证既有客户端 header 契约不被破坏。
+### W3C traceId 与观测
 
-此方案编号在号段内部单调递增，但多个实例交错使用时，全局编号不保证与真实请求发生时间严格排序。日志需同时记录时间与 `traceId`，不得只按数字 `requestId` 推断精确时序。
+每请求建立 trace 上下文：优先接受语法合法的 W3C `traceparent` trace ID；否则生成新 128 位 trace ID。`RequestObservability` 输出 JSON 日志；MDC 在请求结束后清理；Sentry 使用 `plateview.request_id`、`plateview.trace_id`、`http.method`、`http.route`、`plateview.user_id` 标签，不发送请求体和 PII。
 
-### W3C traceId 与关联
+## 数据库访问与 OpenAPI 同步设计
 
-每请求建立 trace 上下文：优先接受语法合法的 W3C `traceparent` trace ID；否则生成新 128 位 trace ID。若暂不引入完整追踪 SDK，至少实现标准格式校验、上下文传递及日志字段分离；后续接 Sentry 时以 traceId/requestId 分别关联，不混作同一 ID。
+- 持久化统一使用 jOOQ 3.19.18 参数化查询/DSL；`JooqConfiguration.dsl(dataSource|connection)` 共享事务连接。
+- jOOQ codegen 只连接隔离 PostgreSQL，输出 `build/generated/jooq`，不提交生成物。
+- OpenAPI 插件为 `io.github.smiley4:ktor-swagger-ui:4.1.7`，spec ID 为 `api`；暴露 `/api.json`、`/swagger`、`/health` 代表性路由。
+- `openapi.enabled` 可关闭；`openapi.production=true` 关闭文档路由；`pathFilter` 排除内部微信同步、管理排班、Swagger/API 自身路径。
+- 新增对外路由必须补 documented route、OpenAPI 解析/隔离测试和文档。
 
 ## 设计验收标准
 
-1. 每条当前受保护路由都映射到明确权限点；未配置权限默认拒绝。
-2. `USER`、`ADMIN`、`SUPER_ADMIN` 的基础权限矩阵经产品确认；普通 `ADMIN` 无法调用主管理高危端点。
-3. 单账号 `ALLOW` 与 `DENY` 可审计、可回滚，且 `DENY` 优先；用户停用和授权变更立即使旧授权失效。
+1. 每条当前受保护路由映射到明确权限点；未配置权限默认拒绝。
+2. 三个基础角色权限矩阵按角色授权配置生效；高危管理能力不被普通 `ADMIN` 默认为拥有。
+3. 单账号 `ALLOW` 与 `DENY` 可审计、可回滚，且 `DENY` 优先；用户停用和授权变更使旧授权失效。
 4. 旧数据每个用户的新旧授权结果可比较；迁移统计、未解释差异和回填结果可复核。
-5. 最后一个 ACTIVE `SUPER_ADMIN` 不能被停用或降级；并发操作也必须安全。
+5. 最后一个 ACTIVE `SUPER_ADMIN` 不能被停用或降级；并发操作安全。
 6. Sequence 号段并发领取无重叠；进程重启不复用已领取号段；崩溃可跳号；号段耗尽与数据库不可用有确定行为。
-7. 客户端 `X-Request-ID` 合法回传测试保持通过；requestId 和 traceId 分字段写入结构化日志；MDC/协程上下文不跨请求泄漏。
+7. 合法客户端 `X-Request-ID` 回传测试保持通过；requestId 和 traceId 分字段写入结构化日志；MDC/协程上下文不跨请求泄漏。
+8. jOOQ 生成、迁移和真实 PostgreSQL 集成测试通过；OpenAPI 生产隔离和代表性路由测试通过。
 
-## 建议的实施阶段（非实施授权）
+## 当前实施阶段
 
-1. 全仓路由权限清单与三个角色权限矩阵确认。
-2. 新授权 schema、目录种子、只读统计和差异报告；不切换业务授权。
-3. 对照测试与角色/覆盖服务；先选低风险只读路由切换。
-4. 逐功能切换并保留兼容响应字段，验证审计与即时失效。
-5. 独立 POC 验证 sequence 号段、W3C traceId 和协程上下文，再评估产品接入。
-6. 客户端兼容确认后清理旧字段及用户名授权分支。
-
-任何生产部署、生产数据迁移、对外 API 兼容破坏或 Docker/服务器全局配置变更均不包含在此规格的默认授权内，需按后续实施计划单独核对。
+1. 已完成：授权目录/关系模型、`AuthorizationService`、主管理员保护、真实 PostgreSQL 集成测试和错误响应映射。
+2. 已完成：旧权限字段有效权限投影、只读差异报告和兼容期门禁。
+3. 已完成：jOOQ 全量迁移，服务端 JDBC 手写 SQL 调用清零。
+4. 已完成：请求上下文、MDC/JSON 日志、Sentry 标签、OpenAPI/Swagger 最小接入和测试。
+5. 尚未完成：生产 RBAC 数据回填、差异报告审批、客户端旧字段兼容确认、备份恢复演练审批和 contract migration 单独审批。

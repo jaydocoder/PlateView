@@ -2,22 +2,29 @@ package com.jaydocoder.plateview.server.auth
 
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
+import com.jaydocoder.plateview.server.client.CatalogStateResponse
+import com.jaydocoder.plateview.server.client.CatalogStateService
+import com.jaydocoder.plateview.server.client.ClientPolicyService
+import com.jaydocoder.plateview.server.client.ClientRuntimePolicyResponse
+import com.jaydocoder.plateview.server.client.WechatSyncHealthResponse
+import com.jaydocoder.plateview.server.client.WechatSyncHealthService
+import com.jaydocoder.plateview.server.client.catalogStateService
 import com.jaydocoder.plateview.server.infrastructure.database.AuditEvent
 import com.jaydocoder.plateview.server.infrastructure.database.AuditLogWriterKey
 import com.jaydocoder.plateview.server.infrastructure.database.DataSourceKey
-import com.jaydocoder.plateview.server.client.ClientPolicyService
-import com.jaydocoder.plateview.server.client.ClientRuntimePolicyResponse
-import com.jaydocoder.plateview.server.client.CatalogStateResponse
-import com.jaydocoder.plateview.server.client.CatalogStateService
-import com.jaydocoder.plateview.server.client.catalogStateService
-import com.jaydocoder.plateview.server.client.WechatSyncHealthResponse
-import com.jaydocoder.plateview.server.client.WechatSyncHealthService
+import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
 import com.jaydocoder.plateview.server.infrastructure.web.ApiErrorResponse
-import io.ktor.http.HttpStatusCode
+import com.jaydocoder.plateview.server.infrastructure.web.OPENAPI_SPEC_ID
+import com.jaydocoder.plateview.server.infrastructure.web.requestContext
+import com.jaydocoder.plateview.server.jooq.tables.AuditLogs.AUDIT_LOGS
+import com.jaydocoder.plateview.server.jooq.tables.RefreshSessions.REFRESH_SESSIONS
+import com.jaydocoder.plateview.server.jooq.tables.Users.USERS
+import io.github.smiley4.ktorswaggerui.dsl.config.PluginConfigDsl
+import io.github.smiley4.ktorswaggerui.dsl.routing.get as documentedGet
+import io.github.smiley4.ktorswaggerui.dsl.routing.post as documentedPost
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.PartData
-import io.ktor.utils.io.core.readBytes
-import io.ktor.utils.io.readRemaining
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
@@ -26,7 +33,6 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.jwt.jwt
 import io.ktor.server.auth.principal
-import io.ktor.server.plugins.callid.callId
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveMultipart
 import io.ktor.server.response.respond
@@ -35,6 +41,8 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import io.ktor.utils.io.core.readBytes
+import io.ktor.utils.io.readRemaining
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.sql.Timestamp
@@ -45,6 +53,7 @@ import java.util.Date
 import javax.sql.DataSource
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import org.jooq.impl.DSL
 import org.mindrot.jbcrypt.BCrypt
 
 internal fun Application.configureAuthenticationFeature() {
@@ -75,7 +84,7 @@ internal fun Application.configureAuthenticationFeature() {
             challenge { _, _ ->
                 call.respond(
                     HttpStatusCode.Unauthorized,
-                    ApiErrorResponse("UNAUTHENTICATED", "登录状态已失效，请重新登录", call.callId),
+                    ApiErrorResponse("UNAUTHENTICATED", "登录状态已失效，请重新登录", call.requestContext().requestId),
                 )
             }
         }
@@ -83,75 +92,176 @@ internal fun Application.configureAuthenticationFeature() {
 
     routing {
         route("/auth") {
-            post("/web-login") {
+            documentedPost("/web-login", {
+                specId = OPENAPI_SPEC_ID
+                summary = "web-login"
+                description = "Web 端账号密码登录，HttpOnly Cookie 下发刷新令牌并返回访问令牌"
+                tags = setOf("Auth")
+                protected = false
+                request { body<LoginRequest>() }
+                response {
+                    code(HttpStatusCode.OK) { description = "登录成功" }
+                    code(HttpStatusCode.Unauthorized) { description = "账号或密码错误" }
+                }
+            }) {
                 val request = call.receive<LoginRequest>()
-                val result = service.login(request.username, request.password, call.callId)
+                val result = service.login(request.username, request.password, call.requestContext().requestId)
                 if (result == null) {
-                    call.respond(HttpStatusCode.Unauthorized, ApiErrorResponse("INVALID_CREDENTIALS", "账号或密码错误", call.callId))
+                    call.respond(HttpStatusCode.Unauthorized, ApiErrorResponse("INVALID_CREDENTIALS", "账号或密码错误", call.requestContext().requestId))
                 } else {
                     call.setWebRefreshCookie(result.refreshToken, settings.refreshLifetime, settings.webCookieSecure)
                     call.respond(result.toWebResponse())
                 }
             }
-            post("/web-refresh") {
+            documentedPost("/web-refresh", {
+                specId = OPENAPI_SPEC_ID
+                summary = "web-refresh"
+                description = "使用 HttpOnly Cookie 中的刷新令牌换取新的访问令牌"
+                tags = setOf("Auth")
+                protected = false
+                response {
+                    code(HttpStatusCode.OK) { description = "刷新成功" }
+                    code(HttpStatusCode.Unauthorized) { description = "刷新令牌无效或已过期" }
+                }
+            }) {
                 val refreshToken = call.webRefreshToken()
-                val result = refreshToken?.let { service.refresh(it, call.callId) }
+                val result = refreshToken?.let { service.refresh(it, call.requestContext().requestId) }
                 if (result == null) {
                     call.clearWebRefreshCookie(settings.webCookieSecure)
-                    call.respond(HttpStatusCode.Unauthorized, ApiErrorResponse("INVALID_REFRESH_TOKEN", "登录状态已失效，请重新登录", call.callId))
+                    call.respond(HttpStatusCode.Unauthorized, ApiErrorResponse("INVALID_REFRESH_TOKEN", "登录状态已失效，请重新登录", call.requestContext().requestId))
                 } else {
                     call.setWebRefreshCookie(result.refreshToken, settings.refreshLifetime, settings.webCookieSecure)
                     call.respond(result.toWebResponse())
                 }
             }
-            post("/web-logout") {
-                call.webRefreshToken()?.let { service.logout(it, call.callId) }
+            documentedPost("/web-logout", {
+                specId = OPENAPI_SPEC_ID
+                summary = "web-logout"
+                description = "清除 Web 端刷新 Cookie"
+                tags = setOf("Auth")
+                protected = false
+                response { code(HttpStatusCode.NoContent) { description = "已退出" } }
+            }) {
+                call.webRefreshToken()?.let { service.logout(it, call.requestContext().requestId) }
                 call.clearWebRefreshCookie(settings.webCookieSecure)
                 call.respond(HttpStatusCode.NoContent)
             }
-            post("/login") {
+            documentedPost("/login", {
+                specId = OPENAPI_SPEC_ID
+                summary = "用户登录"
+                description = "账号密码登录并返回访问令牌与刷新令牌"
+                tags = setOf("认证")
+                protected = false
+                request { body<LoginRequest>() }
+                response {
+                    code(HttpStatusCode.OK) {
+                        description = "登录成功"
+                        body<TokenResponse>()
+                    }
+                    code(HttpStatusCode.Unauthorized) { description = "账号或密码错误" }
+                }
+            }) {
                 val request = call.receive<LoginRequest>()
-                val result = service.login(request.username, request.password, call.callId)
+                val result = service.login(request.username, request.password, call.requestContext().requestId)
                 if (result == null) {
-                    call.respond(HttpStatusCode.Unauthorized, ApiErrorResponse("INVALID_CREDENTIALS", "账号或密码错误", call.callId))
+                    call.respond(HttpStatusCode.Unauthorized, ApiErrorResponse("INVALID_CREDENTIALS", "账号或密码错误", call.requestContext().requestId))
                 } else {
                     call.respond(result)
                 }
             }
-            post("/refresh") {
+            documentedPost("/refresh", {
+                specId = OPENAPI_SPEC_ID
+                summary = "refresh"
+                description = "用刷新令牌换取新的访问令牌"
+                tags = setOf("Auth")
+                protected = false
+                request { body<RefreshRequest>() }
+                response {
+                    code(HttpStatusCode.OK) { description = "刷新成功" }
+                    code(HttpStatusCode.Unauthorized) { description = "刷新令牌无效或已过期" }
+                }
+            }) {
                 val request = call.receive<RefreshRequest>()
-                val result = service.refresh(request.refreshToken, call.callId)
+                val result = service.refresh(request.refreshToken, call.requestContext().requestId)
                 if (result == null) {
-                    call.respond(HttpStatusCode.Unauthorized, ApiErrorResponse("INVALID_REFRESH_TOKEN", "登录状态已失效，请重新登录", call.callId))
+                    call.respond(HttpStatusCode.Unauthorized, ApiErrorResponse("INVALID_REFRESH_TOKEN", "登录状态已失效，请重新登录", call.requestContext().requestId))
                 } else {
                     call.respond(result)
                 }
             }
             authenticate("access-token") {
-                post("/logout") {
-                    service.logout(call.receive<RefreshRequest>().refreshToken, call.callId)
+                documentedPost("/logout", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "logout"
+                    description = "注销当前刷新令牌"
+                    tags = setOf("Auth")
+                    request { body<RefreshRequest>() }
+                    response { code(HttpStatusCode.NoContent) { description = "已退出" } }
+                }) {
+                    service.logout(call.receive<RefreshRequest>().refreshToken, call.requestContext().requestId)
                     call.respond(HttpStatusCode.NoContent)
                 }
-                get("/session") {
+                documentedGet("/session", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "session"
+                    description = "读取当前登录用户信息"
+                    tags = setOf("Auth")
+                    response { code(HttpStatusCode.OK) { body<UserResponse>() } }
+                }) {
                     val user = service.currentUser(call.principal<JWTPrincipal>()!!)
                     call.respond(user.toResponse())
                 }
                 route("/profile") {
-                    get {
+                    documentedGet({
+                        specId = OPENAPI_SPEC_ID
+                        summary = "读取个人资料"
+                        description = "返回个人资料与运行时策略、目录状态、微信同步健康信息"
+                        tags = setOf("Auth")
+                        response { code(HttpStatusCode.OK) { body<ProfileResponse>() } }
+                    }) {
                         val user = service.currentUser(call.principal<JWTPrincipal>()!!)
                         call.respond(service.profile(user))
                     }
-                    post {
+                    documentedPost({
+                        specId = OPENAPI_SPEC_ID
+                        summary = "更新个人资料"
+                        description = "修改用户名、密码等个人资料"
+                        tags = setOf("Auth")
+                        request { body<ProfileUpdateRequest>() }
+                        response { code(HttpStatusCode.NoContent) { description = "更新成功" } }
+                    }) {
                         val actor = service.currentUser(call.principal<JWTPrincipal>()!!)
                         service.updateProfile(actor.id, call.receive<ProfileUpdateRequest>())
                         call.respond(HttpStatusCode.NoContent)
                     }
-                    post("/avatar") {
+                    documentedPost("/avatar", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "上传头像"
+                        description = "multipart/form-data 上传头像文件（字段名 avatar，最大 10MiB）"
+                        tags = setOf("Auth")
+                        request {
+                            multipartBody {
+                                part("avatar", io.github.smiley4.ktorswaggerui.data.type<ByteArray>()) {
+                                    mediaTypes(io.ktor.http.ContentType.Image.Any)
+                                }
+                            }
+                        }
+                        response { code(HttpStatusCode.OK) { body<ProfileResponse>() } }
+                    }) {
                         val actor = service.currentUser(call.principal<JWTPrincipal>()!!)
                         val avatar = call.receiveAvatarUpload()
                         call.respond(service.updateAvatar(actor.id, avatar).toProfileResponse())
                     }
-                    get("/avatar") {
+                    documentedGet("/avatar", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "读取头像"
+                        description = "返回当前用户头像二进制内容，未上传返回 404"
+                        tags = setOf("Auth")
+                        response {
+                            code(HttpStatusCode.OK) { description = "头像图片内容" }
+                            code(HttpStatusCode.NotFound) { description = "未上传头像" }
+                        }
+                    }) {
                         val avatar = service.currentUser(call.principal<JWTPrincipal>()!!).avatar
                         if (avatar == null) {
                             call.respond(HttpStatusCode.NotFound)
@@ -160,7 +270,13 @@ internal fun Application.configureAuthenticationFeature() {
                             call.respondBytes(avatar.content)
                         }
                     }
-                    post("/avatar/delete") {
+                    documentedPost("/avatar/delete", {
+                        specId = OPENAPI_SPEC_ID
+                        summary = "删除头像"
+                        description = "删除当前用户头像并返回最新资料"
+                        tags = setOf("Auth")
+                        response { code(HttpStatusCode.OK) { body<ProfileResponse>() } }
+                    }) {
                         val actor = service.currentUser(call.principal<JWTPrincipal>()!!)
                         call.respond(service.deleteAvatar(actor.id).toProfileResponse())
                     }
@@ -168,8 +284,14 @@ internal fun Application.configureAuthenticationFeature() {
             }
         }
         authenticate("access-token") {
-            get("/admin/session") {
-                val actorId = call.requireAdministrator() ?: return@get
+            documentedGet("/admin/session", {
+                specId = OPENAPI_SPEC_ID
+                summary = "admin session"
+                description = "管理员会话校验：返回当前管理员用户信息"
+                tags = setOf("Auth")
+                response { code(HttpStatusCode.OK) { body<UserResponse>() } }
+            }) {
+                val actorId = call.requireAdministrator() ?: return@documentedGet
                 val user = service.currentUser(call.principal<JWTPrincipal>()!!)
                 call.respond(user.toResponse())
             }
@@ -215,13 +337,41 @@ private fun ApplicationCall.clearWebRefreshCookie(secure: Boolean) {
 internal suspend fun ApplicationCall.requireAdministrator(): Long? {
     val principal = principal<JWTPrincipal>() ?: return null
     val actorId = principal.payload.getClaim("userId").asLong()
-    if (principal.payload.getClaim("role").asString() == "ADMIN") return actorId
+    val source = application.attributes.getOrNull(DataSourceKey)
+    if (source != null && AuthorizationService(source).hasPermission(actorId, PermissionCode.ADMIN_DASHBOARD_READ)) return actorId
     application.attributes.getOrNull(AuditLogWriterKey)?.write(
-        AuditEvent(actorId, "ADMIN_ACCESS", "SESSION", null, "DENIED", callId, JsonObject(emptyMap())),
+        AuditEvent(actorId, "ADMIN_ACCESS", "SESSION", null, "DENIED", requestContext().requestId, JsonObject(emptyMap())),
     )
-    respond(HttpStatusCode.Forbidden, ApiErrorResponse("ADMIN_REQUIRED", "需要管理员权限", callId))
+    respond(HttpStatusCode.Forbidden, ApiErrorResponse("ADMIN_REQUIRED", "需要管理员权限", requestContext().requestId))
     return null
 }
+
+/**
+ * 统一的路由级权限校验。
+ *
+ * 通过当前 JWT 的 userId 计算权限；缺少登录态、非启用账号、未授予权限一律拒绝。
+ * 拒绝时写入审计记录并返回 403，返回 null 表示调用方应立即返回。
+ */
+internal suspend fun ApplicationCall.requirePermission(code: PermissionCode): Long? {
+    val principal = principal<JWTPrincipal>() ?: run {
+        respond(HttpStatusCode.Unauthorized, ApiErrorResponse("UNAUTHENTICATED", "请先登录", requestContext().requestId))
+        return null
+    }
+    val actorId = principal.payload.getClaim("userId").asLong()
+    val source = application.attributes.getOrNull(DataSourceKey)
+    if (source != null && AuthorizationService(source).hasPermission(actorId, code)) return actorId
+    application.attributes.getOrNull(AuditLogWriterKey)?.write(
+        AuditEvent(actorId, "PERMISSION_DENIED", "PERMISSION", null, "DENIED", requestContext().requestId, JsonObject(emptyMap())),
+    )
+    respond(HttpStatusCode.Forbidden, ApiErrorResponse("PERMISSION_DENIED", "没有权限：${code.value}", requestContext().requestId))
+    return null
+}
+
+/**
+ * 兼容旧路由的前缀辅助：从 [prefix] 起匹配的路由统一使用同一权限点。
+ * 供导入等尚未逐一改为 documented route 的管理接口使用。
+ */
+internal suspend fun ApplicationCall.requirePermissionOrNull(code: PermissionCode): Long? = requirePermission(code)
 
 private data class AuthenticationSettings(
     val secret: String,
@@ -243,15 +393,16 @@ private class AuthService(
 ) {
     fun ensureInitialAdministrator() {
         dataSource.connection.use { connection ->
-            connection.prepareStatement("SELECT 1 FROM users WHERE username = 'admin'").use { query ->
-                query.executeQuery().use { result ->
-                    if (result.next()) return
-                }
-            }
-            connection.prepareStatement("INSERT INTO users (username, password_hash, role) VALUES ('admin', ?, 'ADMIN')").use { statement ->
-                statement.setString(1, BCrypt.hashpw(settings.initialAdminPassword, BCrypt.gensalt()))
-                statement.executeUpdate()
-            }
+            val existing = JooqConfiguration.dsl(connection).selectOne()
+                .from(USERS)
+                .where(DSL.field("username").eq("admin"))
+                .fetchOne()
+            if (existing != null) return
+            JooqConfiguration.dsl(connection)
+                .insertInto(USERS)
+                .columns(DSL.field("username"), DSL.field("password_hash"), DSL.field("role"))
+                .values("admin", BCrypt.hashpw(settings.initialAdminPassword, BCrypt.gensalt()), "ADMIN")
+                .execute()
         }
     }
 
@@ -273,10 +424,9 @@ private class AuthService(
         if (user != null) audit(user.id, "LOGOUT", "SUCCESS", requestId)
     }
 
-    fun findActiveUserById(userId: Long): UserAccount? = findUser(
-        "SELECT id, username, password_hash, role, auth_version, avatar_version, avatar_content, avatar_content_type, update_policy, ((username = 'admin' AND role = 'ADMIN') OR (schedule_access_enabled AND EXISTS (SELECT 1 FROM schedule_participants p WHERE p.account_id = users.id AND p.enabled = TRUE))) AS schedule_enabled, ((username = 'admin' AND role = 'ADMIN') OR wechat_work_order_access_enabled) AS wechat_work_order_access_enabled FROM users WHERE id = ? AND status = 'ACTIVE'",
-        userId,
-    )
+    fun findActiveUserById(userId: Long): UserAccount? = dataSource.connection.use { connection ->
+        findActiveUser(connection, DSL.field("id", Long::class.java).eq(userId))
+    }
 
     fun currentUser(principal: JWTPrincipal): UserAccount = findActiveUserById(principal.payload.getClaim("userId").asLong())
         ?: error("当前账号不可用")
@@ -294,12 +444,14 @@ private class AuthService(
         val refreshToken = randomToken()
         val expiresAt = Instant.now().plus(settings.refreshLifetime)
         dataSource.connection.use { connection ->
-            connection.prepareStatement("INSERT INTO refresh_sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)").use { statement ->
-                statement.setLong(1, user.id)
-                statement.setString(2, hash(refreshToken))
-                statement.setTimestamp(3, Timestamp.from(expiresAt))
-                statement.executeUpdate()
-            }
+            JooqConfiguration.dsl(connection)
+                .insertInto(REFRESH_SESSIONS)
+                .columns(
+                    DSL.field("user_id"), DSL.field("token_hash"),
+                    DSL.field("expires_at"), DSL.field("auth_version"),
+                )
+                .values(user.id, hash(refreshToken), Timestamp.from(expiresAt), user.authVersion)
+                .execute()
         }
         audit(user.id, "LOGIN", "SUCCESS", requestId)
         val accessExpiresAt = Instant.now().plus(settings.accessLifetime)
@@ -325,9 +477,11 @@ private class AuthService(
 
     private fun revoke(refreshToken: String) {
         dataSource.connection.use { connection ->
-            connection.prepareStatement("UPDATE refresh_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ? AND revoked_at IS NULL").use { statement ->
-                statement.setString(1, hash(refreshToken)); statement.executeUpdate()
-            }
+            JooqConfiguration.dsl(connection)
+                .update(REFRESH_SESSIONS)
+                .set(DSL.field("revoked_at"), DSL.currentTimestamp())
+                .where(DSL.field("token_hash").eq(hash(refreshToken)).and(DSL.field("revoked_at").isNull))
+                .execute()
         }
     }
 
@@ -343,91 +497,141 @@ private class AuthService(
             val user = checkNotNull(findActiveUserById(userId))
             require(BCrypt.checkpw(currentPassword, user.passwordHash)) { "当前密码不正确" }
         }
-        dataSource.connection.use { connection ->
-            connection.autoCommit = false
-            try {
-                if (username != null) {
-                    connection.prepareStatement("SELECT 1 FROM users WHERE username = ? AND id <> ?").use { statement ->
-                        statement.setString(1, username)
-                        statement.setLong(2, userId)
-                        statement.executeQuery().use { result -> if (result.next()) throw ProfileConflictException("用户名已被使用") }
-                    }
-                }
-                connection.prepareStatement(
-                    "UPDATE users SET username = COALESCE(?, username), password_hash = COALESCE(?, password_hash), auth_version = auth_version + 1 WHERE id = ?",
-                ).use { statement ->
-                    statement.setString(1, username)
-                    statement.setString(2, password?.let { BCrypt.hashpw(it, BCrypt.gensalt()) })
-                    statement.setLong(3, userId)
-                    statement.executeUpdate()
-                }
-                connection.prepareStatement("UPDATE refresh_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL").use { statement ->
-                    statement.setLong(1, userId)
-                    statement.executeUpdate()
-                }
-                connection.commit()
-            } catch (error: Throwable) {
-                connection.rollback()
-                throw error
+        JooqConfiguration.transaction(dataSource) { connection ->
+            if (username != null) {
+                val duplicate = JooqConfiguration.dsl(connection).selectOne()
+                    .from(USERS)
+                    .where(DSL.field("username").eq(username).and(DSL.field("id").ne(userId)))
+                    .fetchOne()
+                if (duplicate != null) throw ProfileConflictException("用户名已被使用")
             }
+            JooqConfiguration.dsl(connection)
+                .update(USERS)
+                .set(
+                    DSL.field("username", String::class.java),
+                    DSL.coalesce(DSL.inline(username), DSL.field("username", String::class.java)),
+                )
+                .set(
+                    DSL.field("password_hash", String::class.java),
+                    DSL.coalesce(
+                        DSL.inline(password?.let { BCrypt.hashpw(it, BCrypt.gensalt()) }),
+                        DSL.field("password_hash", String::class.java),
+                    ),
+                )
+                .set(DSL.field("auth_version", Long::class.java), DSL.field("auth_version", Long::class.java).plus(1))
+                .where(DSL.field("id", Long::class.java).eq(userId))
+                .execute()
+            JooqConfiguration.dsl(connection)
+                .update(REFRESH_SESSIONS)
+                .set(DSL.field("revoked_at"), DSL.currentTimestamp())
+                .where(DSL.field("user_id").eq(userId).and(DSL.field("revoked_at").isNull))
+                .execute()
         }
     }
 
     fun updateAvatar(userId: Long, avatar: AvatarUpload): UserAccount {
         dataSource.connection.use { connection ->
-            connection.prepareStatement(
-                "UPDATE users SET avatar_content = ?, avatar_content_type = ?, avatar_version = avatar_version + 1 WHERE id = ?",
-            ).use { statement ->
-                statement.setBytes(1, avatar.content)
-                statement.setString(2, avatar.contentType)
-                statement.setLong(3, userId)
-                statement.executeUpdate()
-            }
+            JooqConfiguration.dsl(connection)
+                .update(USERS)
+                .set(DSL.field("avatar_content", ByteArray::class.java), avatar.content)
+                .set(DSL.field("avatar_content_type", String::class.java), avatar.contentType)
+                .set(DSL.field("avatar_version", Long::class.java), DSL.field("avatar_version", Long::class.java).plus(1))
+                .where(DSL.field("id", Long::class.java).eq(userId))
+                .execute()
         }
         return checkNotNull(findActiveUserById(userId))
     }
 
     fun deleteAvatar(userId: Long): UserAccount {
         dataSource.connection.use { connection ->
-            connection.prepareStatement(
-                "UPDATE users SET avatar_content = NULL, avatar_content_type = NULL, avatar_version = avatar_version + 1 WHERE id = ?",
-            ).use { statement ->
-                statement.setLong(1, userId)
-                statement.executeUpdate()
-            }
+            JooqConfiguration.dsl(connection)
+                .update(USERS)
+                .setNull(DSL.field("avatar_content", ByteArray::class.java))
+                .setNull(DSL.field("avatar_content_type", String::class.java))
+                .set(DSL.field("avatar_version", Long::class.java), DSL.field("avatar_version", Long::class.java).plus(1))
+                .where(DSL.field("id", Long::class.java).eq(userId))
+                .execute()
         }
         return checkNotNull(findActiveUserById(userId))
     }
 
-    private fun findUserByUsername(username: String): UserAccount? = findUser(
-        "SELECT id, username, password_hash, role, auth_version, avatar_version, avatar_content, avatar_content_type, update_policy, ((username = 'admin' AND role = 'ADMIN') OR (schedule_access_enabled AND EXISTS (SELECT 1 FROM schedule_participants p WHERE p.account_id = users.id AND p.enabled = TRUE))) AS schedule_enabled, ((username = 'admin' AND role = 'ADMIN') OR wechat_work_order_access_enabled) AS wechat_work_order_access_enabled FROM users WHERE username = ? AND status = 'ACTIVE'",
-        username,
-    )
-    private fun findUserByRefreshHash(tokenHash: String): UserAccount? = findUser(
-        "SELECT u.id, u.username, u.password_hash, u.role, u.auth_version, u.avatar_version, u.avatar_content, u.avatar_content_type, u.update_policy, ((u.username = 'admin' AND u.role = 'ADMIN') OR (u.schedule_access_enabled AND EXISTS (SELECT 1 FROM schedule_participants p WHERE p.account_id = u.id AND p.enabled = TRUE))) AS schedule_enabled, ((u.username = 'admin' AND u.role = 'ADMIN') OR u.wechat_work_order_access_enabled) AS wechat_work_order_access_enabled FROM refresh_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > CURRENT_TIMESTAMP AND u.status = 'ACTIVE'",
-        tokenHash,
-    )
-    private fun findUser(sql: String, value: Any): UserAccount? = dataSource.connection.use { connection ->
-        connection.prepareStatement(sql).use { statement ->
-            when (value) { is Long -> statement.setLong(1, value); is String -> statement.setString(1, value) }
-            statement.executeQuery().use { result ->
-                if (!result.next()) return@use null
-                UserAccount(
-                    id = result.getLong("id"),
-                    username = result.getString("username"),
-                    passwordHash = result.getString("password_hash"),
-                    role = result.getString("role"),
-                    authVersion = result.getLong("auth_version"),
-                    avatarVersion = result.getLong("avatar_version"),
-                    avatar = result.getBytes("avatar_content")?.let { AvatarContent(it, result.getString("avatar_content_type")) },
-                    scheduleEnabled = result.getBoolean("schedule_enabled"),
-                    updatePolicy = result.getString("update_policy"),
-                    wechatWorkOrderAccessEnabled = result.getBoolean("wechat_work_order_access_enabled"),
+    private fun findUserByUsername(username: String): UserAccount? = dataSource.connection.use { connection ->
+        findActiveUser(connection, DSL.field("username", String::class.java).eq(username))
+    }
+
+    private fun findUserByRefreshHash(tokenHash: String): UserAccount? = dataSource.connection.use { connection ->
+        val session = DSL.table("refresh_sessions").`as`("s")
+        val userTable = USERS.`as`("u")
+        val result = JooqConfiguration.dsl(connection).select(
+            DSL.field("u.id", Long::class.java).`as`("id"),
+            DSL.field("u.username", String::class.java).`as`("username"),
+            DSL.field("u.password_hash", String::class.java).`as`("password_hash"),
+            DSL.field("u.role", String::class.java).`as`("role"),
+            DSL.field("u.auth_version", Long::class.java).`as`("auth_version"),
+            DSL.field("u.avatar_version", Long::class.java).`as`("avatar_version"),
+            DSL.field("u.avatar_content", ByteArray::class.java).`as`("avatar_content"),
+            DSL.field("u.avatar_content_type", String::class.java).`as`("avatar_content_type"),
+            DSL.field("u.update_policy", String::class.java).`as`("update_policy"),
+        )
+            .from(session)
+            .join(userTable).on(DSL.field("u.id", Long::class.java).eq(DSL.field("s.user_id", Long::class.java)))
+            .where(DSL.field("s.token_hash", String::class.java).eq(tokenHash))
+            .and(DSL.field("s.revoked_at").isNull)
+            .and(DSL.field("s.expires_at").gt(DSL.currentTimestamp()))
+            .and(DSL.field("u.status", String::class.java).eq("ACTIVE"))
+            .and(DSL.field("s.auth_version", Long::class.java).eq(DSL.field("u.auth_version", Long::class.java)))
+            .limit(1)
+            .fetchOne() ?: return@use null
+        result.toUserAccount()
+    }
+
+    private fun findActiveUser(connection: java.sql.Connection, condition: org.jooq.Condition): UserAccount? {
+        val result = JooqConfiguration.dsl(connection).select(
+            DSL.field("id", Long::class.java).`as`("id"),
+            DSL.field("username", String::class.java).`as`("username"),
+            DSL.field("password_hash", String::class.java).`as`("password_hash"),
+            DSL.field("role", String::class.java).`as`("role"),
+            DSL.field("auth_version", Long::class.java).`as`("auth_version"),
+            DSL.field("avatar_version", Long::class.java).`as`("avatar_version"),
+            DSL.field("avatar_content", ByteArray::class.java).`as`("avatar_content"),
+            DSL.field("avatar_content_type", String::class.java).`as`("avatar_content_type"),
+            DSL.field("update_policy", String::class.java).`as`("update_policy"),
+        )
+            .from(USERS)
+            .where(DSL.field("status", String::class.java).eq("ACTIVE").and(condition))
+            .limit(1)
+            .fetchOne() ?: return null
+        return result.toUserAccount()
+    }
+
+    private fun org.jooq.Record.toUserAccount(): UserAccount {
+        val userId = get("id", Long::class.java)!!
+        val effective = AuthorizationService(dataSource).effectivePermissions(userId)
+        return UserAccount(
+            id = userId,
+            username = get("username", String::class.java)!!,
+            passwordHash = get("password_hash", String::class.java)!!,
+            role = get("role", String::class.java)!!,
+            authVersion = get("auth_version", Long::class.java) ?: 0L,
+            avatarVersion = get("avatar_version", Long::class.java) ?: 0L,
+            avatar = get("avatar_content", ByteArray::class.java)?.let { AvatarContent(it, get("avatar_content_type", String::class.java)!!) },
+            scheduleEnabled = PermissionCode.SCHEDULE_READ in effective,
+            updatePolicy = get("update_policy", String::class.java),
+            wechatWorkOrderAccessEnabled = PermissionCode.WORKORDER_READ in effective,
+        )
+    }
+    private fun audit(userId: Long, action: String, status: String, requestId: String?) {
+        dataSource.connection.use { connection ->
+            JooqConfiguration.dsl(connection)
+                .insertInto(AUDIT_LOGS)
+                .columns(
+                    DSL.field("actor_id"), DSL.field("action_type"),
+                    DSL.field("target_type"), DSL.field("result_status"), DSL.field("request_id"),
                 )
-            }
+                .values(userId, action, "AUTH", status, requestId)
+                .execute()
         }
     }
-    private fun audit(userId: Long, action: String, status: String, requestId: String?) { dataSource.connection.use { connection -> connection.prepareStatement("INSERT INTO audit_logs (actor_id, action_type, target_type, result_status, request_id) VALUES (?, ?, 'AUTH', ?, ?)").use { s -> s.setLong(1, userId); s.setString(2, action); s.setString(3, status); s.setString(4, requestId); s.executeUpdate() } } }
 }
 
 @Serializable private data class LoginRequest(val username: String, val password: String)

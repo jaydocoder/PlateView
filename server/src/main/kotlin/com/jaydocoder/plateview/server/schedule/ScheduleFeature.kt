@@ -1,18 +1,32 @@
 package com.jaydocoder.plateview.server.schedule
 
-import com.jaydocoder.plateview.server.auth.isPrimaryAdministrator
-import com.jaydocoder.plateview.server.auth.requireAdministrator
+import com.jaydocoder.plateview.server.auth.AuthorizationService
+import com.jaydocoder.plateview.server.auth.PermissionCode
 import com.jaydocoder.plateview.server.infrastructure.database.AuditEvent
 import com.jaydocoder.plateview.server.infrastructure.database.AuditLogWriterKey
 import com.jaydocoder.plateview.server.infrastructure.database.DataSourceKey
+import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
 import com.jaydocoder.plateview.server.infrastructure.web.ApiErrorResponse
+import com.jaydocoder.plateview.server.infrastructure.web.OPENAPI_SPEC_ID
+import com.jaydocoder.plateview.server.infrastructure.web.requestContext
+import com.jaydocoder.plateview.server.jooq.tables.ScheduleApplications.SCHEDULE_APPLICATIONS
+import com.jaydocoder.plateview.server.jooq.tables.ScheduleConfiguration.SCHEDULE_CONFIGURATION
+import com.jaydocoder.plateview.server.jooq.tables.ScheduleParticipants.SCHEDULE_PARTICIPANTS
+import com.jaydocoder.plateview.server.jooq.tables.ScheduleShiftAssignments.SCHEDULE_SHIFT_ASSIGNMENTS
+import com.jaydocoder.plateview.server.jooq.tables.ScheduleTemplateVersionParticipants.SCHEDULE_TEMPLATE_VERSION_PARTICIPANTS
+import com.jaydocoder.plateview.server.jooq.tables.ScheduleTemplateVersions.SCHEDULE_TEMPLATE_VERSIONS
+import com.jaydocoder.plateview.server.jooq.tables.ScheduleTemplates.SCHEDULE_TEMPLATES
+import com.jaydocoder.plateview.server.jooq.tables.Users.USERS
+import io.github.smiley4.ktorswaggerui.dsl.routing.delete as documentedDelete
+import io.github.smiley4.ktorswaggerui.dsl.routing.get as documentedGet
+import io.github.smiley4.ktorswaggerui.dsl.routing.post as documentedPost
+import io.github.smiley4.ktorswaggerui.dsl.routing.put as documentedPut
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.call
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.principal
-import io.ktor.server.plugins.callid.callId
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.delete
@@ -22,9 +36,7 @@ import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import java.sql.Connection
-import java.sql.ResultSet
 import java.sql.SQLException
-import java.sql.Statement
 import java.time.Clock
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -34,6 +46,7 @@ import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import javax.sql.DataSource
 import kotlinx.serialization.Serializable
+import org.jooq.impl.DSL
 
 private val firstScheduleWeek = LocalDate.of(2026, 7, 27)
 private val scheduleZone = ZoneId.of("Asia/Shanghai")
@@ -44,57 +57,127 @@ internal fun Application.configureScheduleFeature() {
     routing {
         authenticate("access-token") {
             route("/schedule") {
-                get("/week") {
+                documentedGet("/week", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取周排班"
+                    description = "按日期查询该周排班班次与人员"
+                    tags = setOf("Schedule")
+                    request { queryParameter<String>("date") { description = "周内任意日期，yyyy-MM-dd；缺省为今天" } }
+                    response { code(HttpStatusCode.OK) { body<ScheduleWeekResponse>() } }
+                }) {
                     val actorId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                     val anchor = call.request.queryParameters["date"]?.let(::parseDate) ?: LocalDate.now()
                     call.respond(service.weekFor(actorId, anchor).toResponse())
                 }
-                get("/month") {
+                documentedGet("/month", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取月排班"
+                    description = "按月查询每天是否有排班"
+                    tags = setOf("Schedule")
+                    request { queryParameter<String>("month") { description = "月份，yyyy-MM；缺省为当月" } }
+                    response { code(HttpStatusCode.OK) { body<ScheduleMonthResponse>() } }
+                }) {
                     val actorId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                     val month = call.request.queryParameters["month"]?.let(::parseMonth) ?: YearMonth.now()
                     call.respond(service.monthFor(actorId, month).toResponse())
                 }
             }
             route("/admin/schedules") {
-                get("/configuration") {
-                    val actorId = call.requirePrimaryAdministrator() ?: return@get
+                documentedGet("/configuration", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "读取排班配置"
+                    description = "读取轮回天数与排班参与人"
+                    tags = setOf("Schedule")
+                    response { code(HttpStatusCode.OK) { body<SchedulePlanningConfigurationResponse>() } }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator() ?: return@documentedGet
                     call.respond(service.configuration(actorId).toResponse())
                 }
-                put("/configuration") {
-                    val actorId = call.requirePrimaryAdministrator() ?: return@put
+                documentedPut("/configuration", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "更新排班配置"
+                    description = "更新轮回天数与排班参与人"
+                    tags = setOf("Schedule")
+                    request { body<ScheduleConfigurationRequest>() }
+                    response { code(HttpStatusCode.OK) { body<SchedulePlanningConfigurationResponse>() } }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator() ?: return@documentedPut
                     val configuration = service.updateConfiguration(actorId, call.receive<ScheduleConfigurationRequest>().toCommand())
                     call.auditSchedule(actorId, "SCHEDULE_CONFIGURATION_UPDATE", actorId)
                     call.respond(configuration.toResponse())
                 }
-                get("/templates") {
-                    val actorId = call.requirePrimaryAdministrator() ?: return@get
+                documentedGet("/templates", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "查询排班模板列表"
+                    tags = setOf("Schedule")
+                    response { code(HttpStatusCode.OK) { body<TemplatesResponse>() } }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator() ?: return@documentedGet
                     call.respond(TemplatesResponse(service.templates(actorId).map(ScheduleTemplateSummary::toResponse)))
                 }
-                post("/templates") {
-                    val actorId = call.requirePrimaryAdministrator() ?: return@post
+                documentedPost("/templates", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "创建排班模板"
+                    tags = setOf("Schedule")
+                    request { body<ScheduleTemplateRequest>() }
+                    response { code(HttpStatusCode.Created) { body<ScheduleTemplateResponse>() } }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator() ?: return@documentedPost
                     val template = service.createTemplate(actorId, call.receive<ScheduleTemplateRequest>().toCommand())
                     call.auditSchedule(actorId, "SCHEDULE_TEMPLATE_CREATE", template.id)
                     call.respond(HttpStatusCode.Created, template.toResponse())
                 }
-                put("/templates/{templateId}") {
-                    val actorId = call.requirePrimaryAdministrator() ?: return@put
+                documentedPut("/templates/{templateId}", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "更新排班模板"
+                    tags = setOf("Schedule")
+                    request {
+                        pathParameter<String>("templateId") { description = "模板标识" }
+                        body<ScheduleTemplateRequest>()
+                    }
+                    response { code(HttpStatusCode.OK) { body<ScheduleTemplateResponse>() } }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator() ?: return@documentedPut
                     val template = service.updateTemplate(call.templateId(), actorId, call.receive<ScheduleTemplateRequest>().toCommand())
                     call.auditSchedule(actorId, "SCHEDULE_TEMPLATE_UPDATE", template.id)
                     call.respond(template.toResponse())
                 }
-                delete("/templates/{templateId}") {
-                    val actorId = call.requirePrimaryAdministrator() ?: return@delete
+                documentedDelete("/templates/{templateId}", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "删除排班模板"
+                    tags = setOf("Schedule")
+                    request { pathParameter<String>("templateId") { description = "模板标识" } }
+                    response { code(HttpStatusCode.NoContent) { description = "删除成功" } }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator() ?: return@documentedDelete
                     service.deleteTemplate(call.templateId(), actorId)
                     call.auditSchedule(actorId, "SCHEDULE_TEMPLATE_DELETE", call.templateId())
                     call.respond(HttpStatusCode.NoContent)
                 }
-                get("/templates/{templateId}/preview") {
-                    val actorId = call.requirePrimaryAdministrator() ?: return@get
+                documentedGet("/templates/{templateId}/preview", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "预览排班模板"
+                    description = "按生效日期预览模板排班结果"
+                    tags = setOf("Schedule")
+                    request {
+                        pathParameter<String>("templateId") { description = "模板标识" }
+                        queryParameter<String>("effectiveFrom") { description = "生效日期，yyyy-MM-dd" }
+                    }
+                    response { code(HttpStatusCode.OK) { body<ScheduleWeekResponse>() } }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator() ?: return@documentedGet
                     val from = call.request.queryParameters["effectiveFrom"]?.let(::parseDate) ?: LocalDate.now()
                     call.respond(service.preview(call.templateId(), actorId, from).toResponse())
                 }
-                post("/applications") {
-                    val actorId = call.requirePrimaryAdministrator() ?: return@post
+                documentedPost("/applications", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "应用排班模板"
+                    description = "把模板版本应用为生效排班"
+                    tags = setOf("Schedule")
+                    request { body<ScheduleApplicationRequest>() }
+                    response { code(HttpStatusCode.Created) { body<ScheduleApplicationResponse>() } }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator() ?: return@documentedPost
                     val request = call.receive<ScheduleApplicationRequest>()
                     val application = service.applyTemplate(request.templateId, parseDate(request.effectiveFrom), request.effectiveUntil?.let(::parseDate), actorId)
                     call.auditSchedule(actorId, "SCHEDULE_TEMPLATE_APPLY", application.id)
@@ -121,43 +204,40 @@ private fun io.ktor.server.application.ApplicationCall.templateId(): Long = para
     ?.takeIf { it > 0 } ?: throw ScheduleValidationException("排班模板标识无效")
 
 private suspend fun io.ktor.server.application.ApplicationCall.requirePrimaryAdministrator(): Long? {
-    val actorId = requireAdministrator() ?: return null
+    val actorId = principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
     val source = application.attributes[DataSourceKey]
-    if (source.connection.use { it.isPrimaryAdministrator(actorId) }) return actorId
-    application.attributes.getOrNull(AuditLogWriterKey)?.write(AuditEvent(actorId, "SCHEDULE_ADMIN_ACCESS", "SCHEDULE", null, "DENIED", callId, kotlinx.serialization.json.JsonObject(emptyMap())))
-    respond(HttpStatusCode.Forbidden, ApiErrorResponse("PRIMARY_ADMIN_REQUIRED", "仅admin账号可以管理排班", callId))
+    val authorization = AuthorizationService(source)
+    if (authorization.hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)) return actorId
+    application.attributes.getOrNull(AuditLogWriterKey)?.write(AuditEvent(actorId, "SCHEDULE_ADMIN_ACCESS", "SCHEDULE", null, "DENIED", requestContext().requestId, kotlinx.serialization.json.JsonObject(emptyMap())))
+    respond(HttpStatusCode.Forbidden, ApiErrorResponse("PRIMARY_ADMIN_REQUIRED", "没有排班管理权限", requestContext().requestId))
     return null
 }
 
 private fun io.ktor.server.application.ApplicationCall.auditSchedule(actorId: Long, action: String, targetId: Long) {
-    application.attributes.getOrNull(AuditLogWriterKey)?.write(AuditEvent(actorId, action, "SCHEDULE_TEMPLATE", targetId, "SUCCESS", callId, kotlinx.serialization.json.JsonObject(emptyMap())))
+    application.attributes.getOrNull(AuditLogWriterKey)?.write(AuditEvent(actorId, action, "SCHEDULE_TEMPLATE", targetId, "SUCCESS", requestContext().requestId, kotlinx.serialization.json.JsonObject(emptyMap())))
 }
 
 internal class ScheduleService(
     private val dataSource: DataSource,
     private val clock: Clock = Clock.system(scheduleZone),
 ) {
-    fun isScheduleEnabled(userId: Long): Boolean = dataSource.connection.use { connection ->
-        connection.isPrimaryAdministrator(userId) || connection.prepareStatement("SELECT 1 FROM schedule_participants p JOIN users u ON u.id = p.account_id WHERE p.account_id = ? AND p.enabled = TRUE AND u.schedule_access_enabled = TRUE").use {
-            it.setLong(1, userId); it.executeQuery().use(ResultSet::next)
-        }
-    }
+    fun isScheduleEnabled(userId: Long): Boolean = AuthorizationService(dataSource).hasPermission(userId, PermissionCode.SCHEDULE_MANAGE) || AuthorizationService(dataSource).hasPermission(userId, PermissionCode.SCHEDULE_READ)
 
     fun weekFor(actorId: Long, anchor: LocalDate): ScheduleWeek {
         val weekStart = anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         dataSource.connection.use { connection ->
-            if (connection.isPrimaryAdministrator(actorId)) return ScheduleWeek(weekStart, weekNumber(weekStart), emptyList())
-            if (!connection.isScheduleParticipant(actorId)) throw SchedulePermissionException("当前账号未加入排班")
+            if (AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)) return ScheduleWeek(weekStart, weekNumber(weekStart), emptyList())
+            if (!AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_READ) || !connection.isScheduleParticipant(actorId)) throw SchedulePermissionException("当前账号未加入排班")
         }
         return ScheduleWeek(weekStart, weekNumber(weekStart), (0L..6L).flatMap { offset -> dayAssignments(weekStart.plusDays(offset)) })
     }
 
     fun monthFor(actorId: Long, month: YearMonth): ScheduleMonth {
         dataSource.connection.use { connection ->
-            if (connection.isPrimaryAdministrator(actorId)) {
+            if (AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)) {
                 return ScheduleMonth(month, (1..month.lengthOfMonth()).map { day -> ScheduleMonthDay(month.atDay(day), false) })
             }
-            if (!connection.isScheduleParticipant(actorId)) throw SchedulePermissionException("当前账号未加入排班")
+            if (!AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_READ) || !connection.isScheduleParticipant(actorId)) throw SchedulePermissionException("当前账号未加入排班")
         }
         return ScheduleMonth(
             month,
@@ -170,14 +250,20 @@ internal class ScheduleService(
 
     fun participants(actorId: Long): List<ScheduleParticipant> = dataSource.connection.use { connection ->
         connection.requirePrimary(actorId)
-        connection.prepareStatement("""
-            SELECT u.id, u.username, u.real_name, u.status FROM schedule_participants p
-            JOIN users u ON u.id = p.account_id
-            WHERE p.enabled = TRUE AND u.status = 'ACTIVE'
-            ORDER BY u.id
-        """).use { statement ->
-            statement.executeQuery().use { result -> buildList { while (result.next()) add(result.toParticipant()) } }
-        }
+        JooqConfiguration.dsl(connection)
+            .select(
+                DSL.field("u.id", Long::class.java).`as`("id"),
+                DSL.field("u.username", String::class.java).`as`("username"),
+                DSL.field("u.real_name", String::class.java).`as`("real_name"),
+                DSL.field("u.status", String::class.java).`as`("status"),
+            )
+            .from(SCHEDULE_PARTICIPANTS.`as`("p"))
+            .join(USERS.`as`("u")).on(DSL.field("u.id").eq(DSL.field("p.account_id")))
+            .where(DSL.field("p.enabled").eq(true))
+            .and(DSL.field("u.status").eq("ACTIVE"))
+            .orderBy(DSL.field("u.id"))
+            .fetch()
+            .map { it.toParticipant() }
     }
 
     fun configuration(actorId: Long): SchedulePlanningConfiguration = dataSource.connection.use { connection ->
@@ -192,66 +278,100 @@ internal class ScheduleService(
     fun updateConfiguration(actorId: Long, command: ScheduleConfigurationCommand): SchedulePlanningConfiguration = inTransaction { connection ->
         connection.requirePrimary(actorId)
         command.validate(connection)
-        connection.prepareStatement("UPDATE schedule_configuration SET cycle_days = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1").use { statement ->
-            statement.setInt(1, command.cycleDays)
-            statement.setLong(2, actorId)
-            statement.executeUpdate()
+        val dsl = JooqConfiguration.dsl(connection)
+        dsl.update(SCHEDULE_CONFIGURATION)
+            .set(DSL.field("cycle_days"), command.cycleDays)
+            .set(DSL.field("updated_by"), actorId)
+            .set(DSL.field("updated_at"), DSL.currentTimestamp())
+            .where(DSL.field("id").eq(1)).execute()
+        dsl.update(SCHEDULE_PARTICIPANTS)
+            .set(DSL.field("enabled"), false)
+            .where(DSL.field("enabled").eq(true))
+            .execute()
+        if (command.participantIds.isNotEmpty()) {
+            dsl.update(SCHEDULE_PARTICIPANTS)
+                .set(DSL.field("enabled"), true)
+                .where(DSL.field("account_id").`in`(command.participantIds))
+                .execute()
         }
-        connection.prepareStatement("UPDATE schedule_participants SET enabled = FALSE WHERE enabled = TRUE AND account_id <> ALL (?)").use { statement ->
-            statement.setArray(1, connection.createArrayOf("BIGINT", command.participantIds.toTypedArray()))
-            statement.executeUpdate()
-        }
-        connection.prepareStatement("INSERT INTO schedule_participants (account_id, enabled) VALUES (?, TRUE) ON CONFLICT (account_id) DO UPDATE SET enabled = TRUE").use { statement ->
-            command.participantIds.forEach { participantId ->
-                statement.setLong(1, participantId)
-                statement.addBatch()
-            }
-            statement.executeBatch()
+        command.participantIds.forEach { participantId ->
+            dsl.insertInto(SCHEDULE_PARTICIPANTS)
+                .columns(DSL.field("account_id"), DSL.field("enabled"))
+                .values(participantId, true)
+                .onConflict(DSL.field("account_id"))
+                .doUpdate()
+                .set(DSL.field("enabled"), true)
+                .execute()
         }
         SchedulePlanningConfiguration(command.cycleDays, connection.enabledParticipants(), connection.scheduleCandidates())
     }
 
     fun templates(actorId: Long): List<ScheduleTemplateSummary> = dataSource.connection.use { connection ->
         connection.requirePrimary(actorId)
-        connection.prepareStatement("""
-            SELECT t.id, t.name, v.id AS version_id, v.version_number, v.cycle_days,
-                   COALESCE((SELECT ARRAY_AGG(p.account_id ORDER BY p.account_id)
-                             FROM schedule_template_version_participants p
-                             WHERE p.template_version_id = v.id), ARRAY[]::BIGINT[]) AS participant_ids,
-                   (SELECT MAX(a.effective_from)
-                    FROM schedule_applications a
-                    JOIN schedule_template_versions applied_version ON applied_version.id = a.template_version_id
-                    WHERE applied_version.template_id = t.id) AS effective_from,
-                   (SELECT MAX(a.effective_until)
-                    FROM schedule_applications a
-                    JOIN schedule_template_versions applied_version ON applied_version.id = a.template_version_id
-                    WHERE applied_version.template_id = t.id) AS effective_until,
-                   CASE WHEN t.id = (
-                       SELECT applied_version.template_id
-                       FROM schedule_applications a
-                       JOIN schedule_template_versions applied_version ON applied_version.id = a.template_version_id
-                       WHERE a.effective_from <= ? AND (a.effective_until IS NULL OR a.effective_until >= ?)
-                       ORDER BY a.effective_from DESC
-                       LIMIT 1
-                   ) THEN 'ACTIVE' ELSE 'INACTIVE' END AS status
-            FROM schedule_templates t
-            JOIN schedule_template_versions v ON v.template_id = t.id
-            WHERE t.archived_at IS NULL AND v.version_number = (SELECT MAX(v2.version_number) FROM schedule_template_versions v2 WHERE v2.template_id = t.id)
-            ORDER BY t.updated_at DESC, t.id DESC
-        """).use { statement ->
-            statement.setObject(1, scheduleCurrentDate(clock))
-            statement.setObject(2, scheduleCurrentDate(clock))
-            statement.executeQuery().use { result -> buildList { while (result.next()) add(result.toTemplateSummary()) } }
-        }
+        val currentDate = scheduleCurrentDate(clock)
+        val dsl = JooqConfiguration.dsl(connection)
+        val template = SCHEDULE_TEMPLATES.`as`("t")
+        val version = SCHEDULE_TEMPLATE_VERSIONS.`as`("v")
+        val participant = SCHEDULE_TEMPLATE_VERSION_PARTICIPANTS.`as`("p")
+        val application = SCHEDULE_APPLICATIONS.`as`("a")
+        val appliedVersion = SCHEDULE_TEMPLATE_VERSIONS.`as`("applied_version")
+        val latestVersionNumber = DSL.select(DSL.max(DSL.field("v2.version_number", Int::class.java)))
+            .from(SCHEDULE_TEMPLATE_VERSIONS.`as`("v2"))
+            .where(DSL.field("v2.template_id", Long::class.java).eq(DSL.field("t.id", Long::class.java)))
+        val participantIdsText = DSL.field(
+            "COALESCE((SELECT string_agg({0}.account_id::TEXT, ',' ORDER BY {0}.account_id) FROM schedule_template_version_participants {0} WHERE {0}.template_version_id = {1}.id), '')",
+            String::class.java,
+            DSL.name("p"),
+            DSL.name("v"),
+        ).`as`("participant_ids_text")
+        val effectiveFrom = DSL.select(DSL.max(DSL.field("a.effective_from", java.time.LocalDate::class.java)))
+            .from(application)
+            .join(appliedVersion).on(DSL.field("applied_version.id", Long::class.java).eq(DSL.field("a.template_version_id", Long::class.java)))
+            .where(DSL.field("applied_version.template_id", Long::class.java).eq(DSL.field("t.id", Long::class.java)))
+            .asField<java.time.LocalDate>("effective_from")
+        val effectiveUntil = DSL.select(DSL.max(DSL.field("a.effective_until", java.time.LocalDate::class.java)))
+            .from(application)
+            .join(appliedVersion).on(DSL.field("applied_version.id", Long::class.java).eq(DSL.field("a.template_version_id", Long::class.java)))
+            .where(DSL.field("applied_version.template_id", Long::class.java).eq(DSL.field("t.id", Long::class.java)))
+            .asField<java.time.LocalDate>("effective_until")
+        val activeTemplateId = DSL.select(DSL.field("applied_version.template_id", Long::class.java))
+            .from(application)
+            .join(appliedVersion).on(DSL.field("applied_version.id", Long::class.java).eq(DSL.field("a.template_version_id", Long::class.java)))
+            .where(DSL.field("a.effective_from", java.time.LocalDate::class.java).le(currentDate))
+            .and(
+                DSL.field("a.effective_until", java.time.LocalDate::class.java).isNull
+                    .or(DSL.field("a.effective_until", java.time.LocalDate::class.java).ge(currentDate)),
+            )
+            .orderBy(DSL.field("a.effective_from").desc())
+            .limit(1)
+        val status = org.jooq.impl.DSL.`when`(DSL.field("t.id", Long::class.java).eq(activeTemplateId), DSL.inline("ACTIVE")).otherwise(DSL.inline("INACTIVE"))
+        return dsl.select(
+                DSL.field("t.id", Long::class.java).`as`("id"),
+                DSL.field("t.name", String::class.java).`as`("name"),
+                DSL.field("v.id", Long::class.java).`as`("version_id"),
+                DSL.field("v.version_number", Int::class.java).`as`("version_number"),
+                DSL.field("v.cycle_days", Int::class.java).`as`("cycle_days"),
+                participantIdsText,
+                effectiveFrom,
+                effectiveUntil,
+                status.`as`("status"),
+            )
+            .from(template)
+            .join(version).on(DSL.field("v.template_id", Long::class.java).eq(DSL.field("t.id", Long::class.java)))
+            .where(DSL.field("t.archived_at", java.sql.Timestamp::class.java).isNull())
+            .and(DSL.field("v.version_number", Int::class.java).eq(latestVersionNumber))
+            .orderBy(DSL.field("t.updated_at").desc(), DSL.field("t.id").desc())
+            .fetch()
+            .map { it.toTemplateSummary() }
     }
 
     fun createTemplate(actorId: Long, command: ScheduleTemplateCommand): ScheduleTemplateSummary = inTransaction { connection ->
         connection.requirePrimary(actorId)
         command.validate(connection)
-        val templateId = connection.prepareStatement("INSERT INTO schedule_templates (name, created_by) VALUES (?, ?)", Statement.RETURN_GENERATED_KEYS).use { statement ->
-            statement.setString(1, command.name.trim()); statement.setLong(2, actorId); statement.executeUpdate()
-            statement.generatedKeys.use { keys -> keys.next(); keys.getLong(1) }
-        }
+        val templateId = JooqConfiguration.dsl(connection).insertInto(SCHEDULE_TEMPLATES)
+            .columns(DSL.field("name"), DSL.field("created_by"))
+            .values(command.name.trim(), actorId).returning(DSL.field("id")).fetchOne(0, Long::class.java)
+            ?: error("创建排班模板后未返回标识")
         val versionId = insertVersion(connection, templateId, 1, actorId, command)
         ScheduleTemplateSummary(templateId, command.name.trim(), versionId, 1, command.cycleDays, command.participantIds, null, null, "INACTIVE")
     }
@@ -259,12 +379,14 @@ internal class ScheduleService(
     fun updateTemplate(templateId: Long, actorId: Long, command: ScheduleTemplateCommand): ScheduleTemplateSummary = inTransaction { connection ->
         connection.requirePrimary(actorId)
         command.validate(connection)
-        val nextVersion = connection.prepareStatement("SELECT COALESCE(MAX(version_number), 0) + 1 FROM schedule_template_versions WHERE template_id = ?").use {
-            it.setLong(1, templateId); it.executeQuery().use { result -> result.next(); result.getInt(1) }
-        }
-        val updated = connection.prepareStatement("UPDATE schedule_templates SET name = ? WHERE id = ? AND archived_at IS NULL").use {
-            it.setString(1, command.name.trim()); it.setLong(2, templateId); it.executeUpdate()
-        }
+        val nextVersion = JooqConfiguration.dsl(connection).select(
+            DSL.coalesce(DSL.max(DSL.field("version_number", Int::class.java)), DSL.inline(0)).add(1),
+        ).from(SCHEDULE_TEMPLATE_VERSIONS).where(DSL.field("template_id").eq(templateId))
+            .fetchOne(0, Int::class.java) ?: 1
+        val updated = JooqConfiguration.dsl(connection).update(SCHEDULE_TEMPLATES)
+            .set(DSL.field("name"), command.name.trim())
+            .where(DSL.field("id").eq(templateId))
+            .and(DSL.field("archived_at").isNull()).execute()
         if (updated == 0) throw ScheduleNotFoundException("排班模板不存在")
         val versionId = insertVersion(connection, templateId, nextVersion, actorId, command)
         ScheduleTemplateSummary(templateId, command.name.trim(), versionId, nextVersion, command.cycleDays, command.participantIds, null, null, "INACTIVE")
@@ -272,11 +394,15 @@ internal class ScheduleService(
 
     fun deleteTemplate(templateId: Long, actorId: Long) = inTransaction { connection ->
         connection.requirePrimary(actorId)
-        val used = connection.prepareStatement("SELECT 1 FROM schedule_applications a JOIN schedule_template_versions v ON v.id = a.template_version_id WHERE v.template_id = ?").use {
-            it.setLong(1, templateId); it.executeQuery().use(ResultSet::next)
-        }
+        val used = JooqConfiguration.dsl(connection)
+            .selectOne()
+            .from(SCHEDULE_APPLICATIONS.`as`("a"))
+            .join(SCHEDULE_TEMPLATE_VERSIONS.`as`("v")).on(DSL.field("v.id").eq(DSL.field("a.template_version_id")))
+            .where(DSL.field("v.template_id", Long::class.java).eq(templateId))
+            .fetchOne() != null
         if (used) throw ScheduleValidationException("已应用的模板不能删除，请保留历史版本")
-        val changed = connection.prepareStatement("DELETE FROM schedule_templates WHERE id = ?").use { it.setLong(1, templateId); it.executeUpdate() }
+        val changed = JooqConfiguration.dsl(connection).deleteFrom(SCHEDULE_TEMPLATES)
+            .where(DSL.field("id").eq(templateId)).execute()
         if (changed == 0) throw ScheduleNotFoundException("排班模板不存在")
     }
 
@@ -284,15 +410,21 @@ internal class ScheduleService(
         connection.requirePrimary(actorId)
         require(effectiveUntil == null || !effectiveUntil.isBefore(effectiveFrom)) { "结束日期不能早于开始日期" }
         val version = latestVersion(connection, templateId) ?: throw ScheduleNotFoundException("排班模板不存在")
-        val id = connection.prepareStatement("""
-            INSERT INTO schedule_applications (template_version_id, effective_from, effective_until, applied_by)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT (effective_from) DO UPDATE SET template_version_id = EXCLUDED.template_version_id, effective_until = EXCLUDED.effective_until, applied_by = EXCLUDED.applied_by, applied_at = CURRENT_TIMESTAMP
-            RETURNING id
-        """).use { statement ->
-            statement.setLong(1, version.id); statement.setObject(2, effectiveFrom); statement.setObject(3, effectiveUntil); statement.setLong(4, actorId)
-            statement.executeQuery().use { result -> result.next(); result.getLong(1) }
-        }
+        val id = JooqConfiguration.dsl(connection)
+            .insertInto(SCHEDULE_APPLICATIONS)
+            .columns(
+                DSL.field("template_version_id"), DSL.field("effective_from"),
+                DSL.field("effective_until"), DSL.field("applied_by"),
+            )
+            .values(version.id, effectiveFrom, effectiveUntil, actorId)
+            .onConflict(DSL.field("effective_from"))
+            .doUpdate()
+            .set(DSL.field("template_version_id", Long::class.java), DSL.field("excluded.template_version_id", Long::class.java))
+            .set(DSL.field("effective_until", java.time.LocalDate::class.java), DSL.field("excluded.effective_until", java.time.LocalDate::class.java))
+            .set(DSL.field("applied_by", Long::class.java), DSL.field("excluded.applied_by", Long::class.java))
+            .set(DSL.field("applied_at", java.sql.Timestamp::class.java), DSL.currentTimestamp())
+            .returning(DSL.field("id"))
+            .fetchOne(0, Long::class.java)!!
         connection.replaceEnabledScheduleParticipants(version.id)
         ScheduleApplication(id, templateId, version.versionNumber, effectiveFrom, effectiveUntil)
     }
@@ -307,66 +439,91 @@ internal class ScheduleService(
     }
 
     private fun dayAssignments(date: LocalDate): List<ScheduleShift> = dataSource.connection.use { connection ->
-        val application = connection.prepareStatement("""
-            SELECT a.effective_from, a.effective_until, v.id, v.cycle_days FROM schedule_applications a
-            JOIN schedule_template_versions v ON v.id = a.template_version_id
-            WHERE a.effective_from <= ? ORDER BY a.effective_from DESC LIMIT 1
-        """).use { statement ->
-            statement.setObject(1, date); statement.executeQuery().use { result ->
-                if (!result.next()) return@use null
-                val from = result.getObject("effective_from", LocalDate::class.java)
-                val until = result.getObject("effective_until", LocalDate::class.java)
-                if (until != null && date.isAfter(until)) return@use null
-                ScheduleApplicationResolution(from, until, result.getLong("id"), result.getInt("cycle_days"))
-            }
-        } ?: return emptyList()
+        val applicationRow = JooqConfiguration.dsl(connection)
+            .select(
+                DSL.field("a.effective_from", java.time.LocalDate::class.java),
+                DSL.field("a.effective_until", java.time.LocalDate::class.java),
+                DSL.field("v.id", Long::class.java).`as`("id"),
+                DSL.field("v.cycle_days", Int::class.java).`as`("cycle_days"),
+            )
+            .from(SCHEDULE_APPLICATIONS.`as`("a"))
+            .join(SCHEDULE_TEMPLATE_VERSIONS.`as`("v")).on(DSL.field("v.id").eq(DSL.field("a.template_version_id")))
+            .where(DSL.field("a.effective_from", java.time.LocalDate::class.java).le(date))
+            .orderBy(DSL.field("a.effective_from").desc())
+            .limit(1)
+            .fetchOne() ?: return emptyList()
+        val from = applicationRow.get("effective_from", LocalDate::class.java)!!
+        val until = applicationRow.get("effective_until", LocalDate::class.java)
+        if (until != null && date.isAfter(until)) return emptyList()
+        val application = ScheduleApplicationResolution(from, until, applicationRow.get("id", Long::class.java)!!, applicationRow.get("cycle_days", Int::class.java)!!)
         val cycleDay = scheduleCycleDay(application.effectiveFrom, date, application.cycleDays)
         return assignmentsForVersion(connection, application.versionId, cycleDay, date)
     }
 
-    private fun assignmentsForVersion(connection: Connection, versionId: Long, cycleDay: Int, date: LocalDate): List<ScheduleShift> = connection.prepareStatement("""
-        SELECT a.shift_type, u.id, u.username, u.real_name FROM schedule_shift_assignments a
-        JOIN users u ON u.id = a.account_id
-        WHERE a.template_version_id = ? AND a.cycle_day = ? ORDER BY a.shift_type, a.display_order, u.id
-    """).use { statement ->
-        statement.setLong(1, versionId); statement.setInt(2, cycleDay)
-        statement.executeQuery().use { result ->
-            val names = linkedMapOf<ShiftType, MutableList<SchedulePerson>>()
-            while (result.next()) names.getOrPut(ShiftType.valueOf(result.getString("shift_type"))) { mutableListOf() }.add(result.toPerson())
-            ShiftType.entries.mapNotNull { type -> names[type]?.let { ScheduleShift(date, type, it) } }
+    private fun assignmentsForVersion(connection: Connection, versionId: Long, cycleDay: Int, date: LocalDate): List<ScheduleShift> {
+        val rows = JooqConfiguration.dsl(connection)
+            .select(
+                DSL.field("a.shift_type", String::class.java),
+                DSL.field("u.id", Long::class.java).`as`("id"),
+                DSL.field("u.username", String::class.java).`as`("username"),
+                DSL.field("u.real_name", String::class.java).`as`("real_name"),
+            )
+            .from(SCHEDULE_SHIFT_ASSIGNMENTS.`as`("a"))
+            .join(USERS.`as`("u")).on(DSL.field("u.id").eq(DSL.field("a.account_id")))
+            .where(DSL.field("a.template_version_id", Long::class.java).eq(versionId))
+            .and(DSL.field("a.cycle_day", Int::class.java).eq(cycleDay))
+            .orderBy(DSL.field("a.shift_type"), DSL.field("a.display_order"), DSL.field("u.id"))
+            .fetch()
+        val names = linkedMapOf<ShiftType, MutableList<SchedulePerson>>()
+        rows.forEach { row ->
+            names.getOrPut(ShiftType.valueOf(row.get("shift_type", String::class.java)!!)) { mutableListOf() }.add(row.toPerson())
         }
+        return ShiftType.entries.mapNotNull { type -> names[type]?.let { ScheduleShift(date, type, it) } }
     }
 
     private fun insertVersion(connection: Connection, templateId: Long, versionNumber: Int, actorId: Long, command: ScheduleTemplateCommand): Long {
         connection.enableScheduleParticipants(command.participantIds)
-        val versionId = connection.prepareStatement("INSERT INTO schedule_template_versions (template_id, version_number, cycle_days, created_by) VALUES (?, ?, ?, ?)", Statement.RETURN_GENERATED_KEYS).use { statement ->
-            statement.setLong(1, templateId); statement.setInt(2, versionNumber); statement.setInt(3, command.cycleDays); statement.setLong(4, actorId); statement.executeUpdate()
-            statement.generatedKeys.use { keys -> keys.next(); keys.getLong(1) }
+        val versionId = JooqConfiguration.dsl(connection).insertInto(SCHEDULE_TEMPLATE_VERSIONS)
+            .set(DSL.field("template_id", Long::class.java), templateId)
+            .set(DSL.field("version_number", Int::class.java), versionNumber)
+            .set(DSL.field("cycle_days", Int::class.java), command.cycleDays)
+            .set(DSL.field("created_by", Long::class.java), actorId)
+            .returning(DSL.field("id")).fetchOne(0, Long::class.java)!!
+        command.participantIds.forEach { participantId ->
+            JooqConfiguration.dsl(connection)
+                .insertInto(SCHEDULE_TEMPLATE_VERSION_PARTICIPANTS)
+                .columns(DSL.field("template_version_id"), DSL.field("account_id"))
+                .values(versionId, participantId)
+                .execute()
         }
-        connection.prepareStatement("INSERT INTO schedule_template_version_participants (template_version_id, account_id) VALUES (?, ?)").use { statement ->
-            command.participantIds.forEach { participantId ->
-                statement.setLong(1, versionId)
-                statement.setLong(2, participantId)
-                statement.addBatch()
-            }
-            statement.executeBatch()
-        }
-        connection.prepareStatement("INSERT INTO schedule_shift_assignments (template_version_id, cycle_day, shift_type, account_id, display_order) VALUES (?, ?, ?, ?, ?)").use { statement ->
-            command.assignments.forEach { assignment -> assignment.accountIds.forEachIndexed { index, accountId ->
-                statement.setLong(1, versionId); statement.setInt(2, assignment.cycleDay); statement.setString(3, assignment.shiftType.name); statement.setLong(4, accountId); statement.setInt(5, index + 1); statement.addBatch()
-            } }
-            statement.executeBatch()
-        }
+        command.assignments.forEach { assignment -> assignment.accountIds.forEachIndexed { index, accountId ->
+            JooqConfiguration.dsl(connection)
+                .insertInto(SCHEDULE_SHIFT_ASSIGNMENTS)
+                .columns(
+                    DSL.field("template_version_id"), DSL.field("cycle_day"),
+                    DSL.field("shift_type"), DSL.field("account_id"), DSL.field("display_order"),
+                )
+                .values(versionId, assignment.cycleDay, assignment.shiftType.name, accountId, index + 1)
+                .execute()
+        } }
         return versionId
     }
 
-    private fun latestVersion(connection: Connection, templateId: Long): TemplateVersion? = connection.prepareStatement("""
-        SELECT v.id, v.version_number, v.cycle_days FROM schedule_templates t
-        JOIN schedule_template_versions v ON v.template_id = t.id
-        WHERE t.id = ? AND t.archived_at IS NULL ORDER BY v.version_number DESC LIMIT 1
-    """).use { statement ->
-        statement.setLong(1, templateId); statement.executeQuery().use { result -> if (result.next()) TemplateVersion(result.getLong(1), result.getInt(2), result.getInt(3)) else null }
-    }
+    private fun latestVersion(connection: Connection, templateId: Long): TemplateVersion? =
+        JooqConfiguration.dsl(connection).select(
+                DSL.field("v.id", Long::class.java),
+                DSL.field("v.version_number", Int::class.java),
+                DSL.field("v.cycle_days", Int::class.java),
+            )
+            .from(SCHEDULE_TEMPLATES.`as`("t"))
+            .join(SCHEDULE_TEMPLATE_VERSIONS.`as`("v"))
+            .on(DSL.field("v.template_id", Long::class.java).eq(DSL.field("t.id", Long::class.java)))
+            .where(DSL.field("t.id", Long::class.java).eq(templateId))
+            .and(DSL.field("t.archived_at", java.sql.Timestamp::class.java).isNull())
+            .orderBy(DSL.field("v.version_number").desc())
+            .limit(1)
+            .fetchOne()
+            ?.let { TemplateVersion(it.get(0, Long::class.java)!!, it.get(1, Int::class.java)!!, it.get(2, Int::class.java)!!) }
 
     private fun ScheduleConfigurationCommand.validate(connection: Connection) {
         if (cycleDays !in 1..15) throw ScheduleValidationException("循环天数应为1至15天")
@@ -391,65 +548,105 @@ internal class ScheduleService(
         if (assignments.flatMap { it.accountIds }.any { it !in participantIds }) throw ScheduleValidationException("班次人员必须来自本模板的排班成员")
     }
 
-    private fun Connection.requirePrimary(actorId: Long) { if (!isPrimaryAdministrator(actorId)) throw SchedulePermissionException("仅admin账号可以管理排班") }
-    private fun Connection.configurationCycleDays(): Int = prepareStatement("SELECT cycle_days FROM schedule_configuration WHERE id = 1").use { statement ->
-        statement.executeQuery().use { result -> if (result.next()) result.getInt(1) else 9 }
-    }
-    private fun Connection.enabledParticipants(): List<ScheduleParticipant> = prepareStatement("""
-        SELECT u.id, u.username, u.real_name, u.status
-        FROM schedule_participants p JOIN users u ON u.id = p.account_id
-        WHERE p.enabled = TRUE AND u.status = 'ACTIVE'
-        ORDER BY u.real_name, u.username
-    """).use { statement -> statement.executeQuery().use { result -> buildList { while (result.next()) add(result.toParticipant()) } } }
-    private fun Connection.enableScheduleParticipants(participantIds: List<Long>) = prepareStatement("""
-        INSERT INTO schedule_participants (account_id, enabled) VALUES (?, TRUE)
-        ON CONFLICT (account_id) DO UPDATE SET enabled = TRUE
-    """.trimIndent()).use { statement ->
+    private fun Connection.requirePrimary(actorId: Long) { if (!AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)) throw SchedulePermissionException("没有排班管理权限") }
+    private fun Connection.configurationCycleDays(): Int =
+        JooqConfiguration.dsl(this).select(DSL.field("cycle_days", Int::class.java))
+            .from(SCHEDULE_CONFIGURATION)
+            .where(DSL.field("id").eq(1))
+            .fetchOne(0, Int::class.java) ?: 9
+    private fun Connection.enabledParticipants(): List<ScheduleParticipant> =
+        JooqConfiguration.dsl(this)
+            .select(
+                DSL.field("u.id", Long::class.java).`as`("id"),
+                DSL.field("u.username", String::class.java).`as`("username"),
+                DSL.field("u.real_name", String::class.java).`as`("real_name"),
+                DSL.field("u.status", String::class.java).`as`("status"),
+            )
+            .from(SCHEDULE_PARTICIPANTS.`as`("p"))
+            .join(USERS.`as`("u")).on(DSL.field("u.id").eq(DSL.field("p.account_id")))
+            .where(DSL.field("p.enabled").eq(true).and(DSL.field("u.status").eq("ACTIVE")))
+            .orderBy(DSL.field("u.real_name"), DSL.field("u.username"))
+            .fetch()
+            .map { it.toParticipant() }
+    private fun Connection.enableScheduleParticipants(participantIds: List<Long>) {
         participantIds.forEach { participantId ->
-            statement.setLong(1, participantId)
-            statement.addBatch()
+            JooqConfiguration.dsl(this)
+                .insertInto(SCHEDULE_PARTICIPANTS)
+                .columns(DSL.field("account_id"), DSL.field("enabled"))
+                .values(participantId, true)
+                .onConflict(DSL.field("account_id"))
+                .doUpdate()
+                .set(DSL.field("enabled"), true)
+                .execute()
         }
-        statement.executeBatch()
     }
-    private fun Connection.replaceEnabledScheduleParticipants(versionId: Long) = prepareStatement("""
-        UPDATE schedule_participants p
-        SET enabled = EXISTS (
-            SELECT 1 FROM schedule_template_version_participants v
-            WHERE v.template_version_id = ? AND v.account_id = p.account_id
-        )
-    """.trimIndent()).use { statement ->
-        statement.setLong(1, versionId)
-        statement.executeUpdate()
+    private fun Connection.replaceEnabledScheduleParticipants(versionId: Long) {
+        val exists = DSL.selectOne()
+            .from(SCHEDULE_TEMPLATE_VERSION_PARTICIPANTS.`as`("v"))
+            .where(DSL.field("v.template_version_id").eq(versionId))
+            .and(DSL.field("v.account_id").eq(DSL.field("p.account_id")))
+        JooqConfiguration.dsl(this)
+            .update(SCHEDULE_PARTICIPANTS.`as`("p"))
+            .set(DSL.field("enabled", Boolean::class.java), DSL.exists(exists))
+            .execute()
     }
-    private fun Connection.scheduleCandidates(): List<ScheduleParticipant> = prepareStatement("""
-        SELECT u.id, u.username, u.real_name, u.status
-        FROM users u
-        WHERE u.status = 'ACTIVE' AND u.username <> 'admin' AND NULLIF(BTRIM(u.real_name), '') IS NOT NULL
-        ORDER BY u.real_name, u.username
-    """).use { statement -> statement.executeQuery().use { result -> buildList { while (result.next()) add(result.toParticipant()) } } }
-    private fun Connection.isScheduleParticipant(userId: Long): Boolean = prepareStatement("SELECT 1 FROM schedule_participants p JOIN users u ON u.id = p.account_id WHERE p.account_id = ? AND p.enabled = TRUE AND u.schedule_access_enabled = TRUE AND u.status = 'ACTIVE'").use { it.setLong(1, userId); it.executeQuery().use(ResultSet::next) }
-    private fun ResultSet.toParticipant() = ScheduleParticipant(getLong("id"), getString("username"), getString("real_name") ?: getString("username"), getString("status"))
-    private fun ResultSet.toPerson() = SchedulePerson(getLong("id"), getString("username"), getString("real_name") ?: getString("username"))
-    private fun ResultSet.toTemplateSummary() = ScheduleTemplateSummary(
-        getLong("id"),
-        getString("name"),
-        getLong("version_id"),
-        getInt("version_number"),
-        getInt("cycle_days"),
-        getLongArray("participant_ids"),
-        getObject("effective_from", LocalDate::class.java),
-        getObject("effective_until", LocalDate::class.java),
-        getString("status"),
+    private fun Connection.scheduleCandidates(): List<ScheduleParticipant> =
+        JooqConfiguration.dsl(this)
+            .select(
+                DSL.field("u.id", Long::class.java).`as`("id"),
+                DSL.field("u.username", String::class.java).`as`("username"),
+                DSL.field("u.real_name", String::class.java).`as`("real_name"),
+                DSL.field("u.status", String::class.java).`as`("status"),
+            )
+            .from(USERS.`as`("u"))
+            .where(DSL.field("u.status").eq("ACTIVE"))
+            .and(DSL.field("u.username").ne("admin"))
+            .and(DSL.field("NULLIF(BTRIM(u.real_name), '')").isNotNull)
+            .orderBy(DSL.field("u.real_name"), DSL.field("u.username"))
+            .fetch()
+            .map { it.toParticipant() }
+    private fun Connection.isScheduleParticipant(userId: Long): Boolean =
+        JooqConfiguration.dsl(this).selectOne()
+            .from(SCHEDULE_PARTICIPANTS.`as`("p"))
+            .join(USERS.`as`("u")).on(DSL.field("u.id").eq(DSL.field("p.account_id")))
+            .where(DSL.field("p.account_id").eq(userId))
+            .and(DSL.field("p.enabled").eq(true))
+            .and(DSL.field("u.status").eq("ACTIVE"))
+            .fetchOne() != null
+    private fun org.jooq.Record.toParticipant() = ScheduleParticipant(
+        get("id", Long::class.java)!!, get("username", String::class.java)!!,
+        get("real_name", String::class.java) ?: get("username", String::class.java)!!, get("status", String::class.java)!!,
     )
-    private fun ResultSet.getLongArray(column: String): List<Long> = when (val values = getArray(column)?.array) {
-        is LongArray -> values.toList()
-        is Array<*> -> values.map { (it as Number).toLong() }
-        else -> emptyList()
+    private fun org.jooq.Record.toPerson() = SchedulePerson(
+        get("id", Long::class.java)!!, get("username", String::class.java)!!,
+        get("real_name", String::class.java) ?: get("username", String::class.java)!!,
+    )
+    private fun org.jooq.Record.toTemplateSummary(): ScheduleTemplateSummary {
+        val rawParticipants = get("participant_ids_text") ?: get("participant_ids")
+        val participants = when (rawParticipants) {
+            null -> emptyList()
+            is java.sql.Array -> when (val values = rawParticipants.array) {
+                is LongArray -> values.toList()
+                is Array<*> -> values.mapNotNull { (it as? Number)?.toLong() }
+                else -> emptyList()
+            }
+            is Array<*> -> rawParticipants.mapNotNull { (it as? Number)?.toLong() }
+            is Collection<*> -> rawParticipants.mapNotNull { (it as? Number)?.toLong() }
+            else -> rawParticipants.toString().trim('[', ']').split(',').mapNotNull { it.trim().toLongOrNull() }
+        }
+        return ScheduleTemplateSummary(
+            get("id", Long::class.java)!!,
+            get("name", String::class.java)!!,
+            get("version_id", Long::class.java)!!,
+            get("version_number", Int::class.java)!!,
+            get("cycle_days", Int::class.java)!!,
+            participants,
+            get("effective_from", LocalDate::class.java),
+            get("effective_until", LocalDate::class.java),
+            get("status", String::class.java)!!,
+        )
     }
-    private fun <T> inTransaction(block: (Connection) -> T): T = dataSource.connection.use { connection ->
-        connection.autoCommit = false
-        try { block(connection).also { connection.commit() } } catch (exception: Exception) { connection.rollback(); throw exception }
-    }
+    private fun <T> inTransaction(block: (Connection) -> T): T = JooqConfiguration.transaction(dataSource, block)
 }
 
 private fun weekNumber(weekStart: LocalDate): Int = ChronoUnit.WEEKS.between(firstScheduleWeek, weekStart).toInt() + 1

@@ -308,6 +308,7 @@ docker run -d --name "$candidate" --restart=no \
     -v "$WORK_ORDER_IMAGE_DIR:/opt/plateview/work-order-images" \
     -e PORT=8080 \
     -e DATABASE_MIGRATE_ON_START=true \
+    -e OPENAPI_PRODUCTION=true \
     -e DATABASE_URL="jdbc:postgresql://postgres:5432/$POSTGRES_DB" \
     -e DATABASE_USERNAME="$POSTGRES_USER" \
     -e DATABASE_PASSWORD="$POSTGRES_PASSWORD" \

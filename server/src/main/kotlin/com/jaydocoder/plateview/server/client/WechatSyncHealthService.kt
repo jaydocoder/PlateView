@@ -1,31 +1,33 @@
 package com.jaydocoder.plateview.server.client
 
+import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
+import com.jaydocoder.plateview.server.jooq.tables.WechatSources.WECHAT_SOURCES
+import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
 import javax.sql.DataSource
 import kotlinx.serialization.Serializable
+import org.jooq.impl.DSL
 
 internal class WechatSyncHealthService(private val dataSource: DataSource) {
     fun health(allowed: Boolean): WechatSyncHealthResponse? {
         if (!allowed) return null
         val sources = dataSource.connection.use { connection ->
-            connection.prepareStatement(
-                "SELECT collector_status, last_heartbeat_at, last_uploaded_at FROM wechat_sources",
-            ).use { statement ->
-                statement.executeQuery().use { result ->
-                    buildList {
-                        while (result.next()) {
-                            add(
-                                WechatSyncHealthSource(
-                                    status = result.getString("collector_status"),
-                                    lastHeartbeatAt = result.getTimestamp("last_heartbeat_at")?.toInstant(),
-                                    lastUploadedAt = result.getTimestamp("last_uploaded_at")?.toInstant(),
-                                ),
-                            )
-                        }
-                    }
+            JooqConfiguration.dsl(connection)
+                .select(
+                    DSL.field("collector_status", String::class.java),
+                    DSL.field("last_heartbeat_at", Timestamp::class.java),
+                    DSL.field("last_uploaded_at", Timestamp::class.java),
+                )
+                .from(WECHAT_SOURCES)
+                .fetch()
+                .map { result ->
+                    WechatSyncHealthSource(
+                        status = result.value1()!!,
+                        lastHeartbeatAt = result.value2()?.toInstant(),
+                        lastUploadedAt = result.value3()?.toInstant(),
+                    )
                 }
-            }
         }
         return aggregateWechatSyncHealth(sources, Instant.now())
     }

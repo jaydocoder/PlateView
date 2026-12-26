@@ -4,6 +4,9 @@
 .idea/
 build/
 **/build/
+
+# jOOQ 生成的 Table 类已纳入版本控制（server/src/main/java/.../server/jooq），
+# 修改数据库迁移后请执行 infra/jooq-codegen.sh 重新生成并提交。
 java_pid*.hprof
 local.properties
 *.apk
@@ -37,3 +40,10 @@ backups/
 # 网页本地依赖与构建产物
 web/node_modules/
 web/dist/
+
+# 前端测试产物
+web/test-results/
+web/playwright-report/
+
+# 本机 AI 规划/计划文件，不纳入版本控制
+.pi/

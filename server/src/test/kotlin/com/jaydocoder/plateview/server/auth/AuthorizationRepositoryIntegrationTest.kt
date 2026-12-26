@@ -4,6 +4,8 @@ import com.jaydocoder.plateview.server.admin.AdminManagementService
 import com.jaydocoder.plateview.server.admin.AdminRole
 import com.jaydocoder.plateview.server.admin.AdminUserStatus
 import com.jaydocoder.plateview.server.admin.AdminUserUpdateCommand
+import com.jaydocoder.plateview.server.vehicle.VehicleQueryService
+import com.jaydocoder.plateview.server.vehicle.VehicleAccessScope
 import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.assertThrows
 import java.sql.Connection
 import java.sql.DriverManager
+import javax.sql.DataSource
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -30,6 +33,7 @@ class AuthorizationRepositoryIntegrationTest {
         database = PostgresTestDatabase.start()
         Flyway.configure().dataSource(database.jdbcUrl, database.username, database.password)
             .locations("classpath:db/migration").load().migrate()
+        database.freshDatabase()
         connection = DriverManager.getConnection(database.jdbcUrl, database.username, database.password)
         authorization = AuthorizationService(database.dataSource())
         adminManagement = AdminManagementService(database.dataSource())
@@ -40,7 +44,7 @@ class AuthorizationRepositoryIntegrationTest {
         try {
             if (::connection.isInitialized) connection.close()
         } finally {
-            if (::database.isInitialized) database.close()
+            // 共享容器不再逐个用例销毁，改为每个用例前 freshDatabase() 清空数据
         }
     }
 
@@ -187,6 +191,25 @@ class AuthorizationRepositoryIntegrationTest {
         assertTrue(authorization.hasPermission(superAdmin, PermissionCode.ADMIN_USERS_MANAGE))
     }
 
+    @Test
+    fun `permission override invalidates prior refresh session by auth version`() {
+        val admin = connection.insertTestUser("refresh-admin")
+        val superAdmin = connection.insertTestUser("refresh-super-admin")
+        val target = connection.insertTestUser("refresh-target")
+        connection.assignRole(admin, "ADMIN")
+        connection.assignRole(superAdmin, "SUPER_ADMIN")
+        connection.grantPermission("SUPER_ADMIN", PermissionCode.ADMIN_USERS_MANAGE)
+        connection.createStatement().use {
+            it.executeUpdate("INSERT INTO refresh_sessions (user_id, token_hash, expires_at, auth_version) VALUES ($target, '${"a".repeat(64)}', CURRENT_TIMESTAMP + INTERVAL '1 day', 0)")
+        }
+        authorization.setUserOverride(superAdmin, target, PermissionCode.SCHEDULE_READ, PermissionEffect.ALLOW, "refresh-test")
+        val active = connection.prepareStatement(
+            "SELECT COUNT(*) FROM refresh_sessions s JOIN users u ON u.id = s.user_id WHERE s.user_id = ? AND s.revoked_at IS NULL AND s.expires_at > CURRENT_TIMESTAMP AND s.auth_version = u.auth_version",
+        ).use { statement -> statement.setLong(1, target); statement.executeQuery().use { result -> result.next(); result.getLong(1) } }
+        assertEquals(0, active)
+        assertEquals(1, connection.queryLong("SELECT auth_version FROM users WHERE id = $target"))
+    }
+
     private fun twoSuperAdmins(firstName: String, secondName: String): Pair<Long, Long> {
         val first = connection.insertTestUser(firstName)
         val second = connection.insertTestUser(secondName)
@@ -208,11 +231,86 @@ class AuthorizationRepositoryIntegrationTest {
         } finally { pool.shutdownNow() }
     }
 
-
     private fun Connection.queryLong(sql: String): Long = createStatement().use { statement -> statement.executeQuery(sql).use { result -> result.next(); result.getLong(1) } }
     private fun Connection.queryStrings(sql: String): Set<String> = createStatement().use { statement -> statement.executeQuery(sql).use { result -> buildSet { while (result.next()) add(result.getString(1)) } } }
     private fun Connection.insertTestUser(username: String): Long = prepareStatement("INSERT INTO users (username, password_hash, role) VALUES (?, 'integration-test-hash', 'USER') RETURNING id").use { statement -> statement.setString(1, username); statement.executeQuery().use { it.next(); it.getLong(1) } }
     private fun Connection.assignRole(userId: Long, role: String) = prepareStatement("INSERT INTO user_roles (user_id, role_code) VALUES (?, ?)").use { it.setLong(1, userId); it.setString(2, role); it.executeUpdate() }
     private fun assertThrowsSql(block: () -> Unit) { org.junit.jupiter.api.assertThrows<java.sql.SQLException> { block() } }
     private fun Connection.grantPermission(role: String, code: PermissionCode) = prepareStatement("INSERT INTO role_permissions (role_code, permission_code) VALUES (?, ?)").use { it.setString(1, role); it.setString(2, code.value); it.executeUpdate() }
+    @Test
+    fun `effective permissions reads role grants and user overrides in postgres`() {
+        val userId = connection.insertTestUser("effective-permission-user")
+        val adminId = connection.insertTestUser("effective-permission-admin")
+        connection.assignRole(userId, "USER")
+        connection.assignRole(adminId, "ADMIN")
+        connection.grantPermission("USER", PermissionCode.SCHEDULE_READ)
+        connection.createStatement().use {
+            it.executeUpdate("INSERT INTO user_permission_overrides (user_id, permission_code, effect) VALUES ($userId, 'schedule.read', 'DENY')")
+            it.executeUpdate("INSERT INTO user_permission_overrides (user_id, permission_code, effect) VALUES ($userId, 'workorder.read', 'ALLOW')")
+        }
+        assertEquals(setOf(PermissionCode.WORKORDER_READ), authorization.effectivePermissions(userId))
+        assertTrue(authorization.effectivePermissions(adminId).isEmpty())
+        assertTrue(authorization.effectivePermissions(adminId).isEmpty())
+
+        val projected = adminManagement.listUsers(10, 0).first { it.id == userId }
+        assertEquals(false, projected.scheduleAccessEnabled)
+        assertEquals(true, projected.wechatWorkOrderAccessEnabled)
+    }
+
+    @Test
+    fun `vehicle access scope derives from effective permissions not legacy columns`() {
+        val user = connection.insertTestUser("vehicle-scope-user")
+        connection.assignRole(user, "USER")
+        connection.grantPermission("USER", PermissionCode.VEHICLE_LONG_TERM_READ)
+        connection.createStatement().use { it.executeUpdate("UPDATE users SET other_long_term_access_enabled = FALSE WHERE id = $user") }
+        val scope = VehicleQueryService(database.dataSource()).accessScope(user)
+        assertEquals(true, scope.otherLongTermAccessEnabled)
+        assertEquals(false, scope.residentRemarksAccessEnabled)
+    }
+
+
+    @Test
+    fun `jooq effective permission query matches legacy jdbc projection on postgres`() {
+        val userId = connection.insertTestUser("jooq-compare-user")
+        val adminId = connection.insertTestUser("jooq-compare-admin")
+        connection.assignRole(userId, "USER")
+        connection.assignRole(adminId, "ADMIN")
+        connection.grantPermission("USER", PermissionCode.SCHEDULE_READ)
+        connection.grantPermission("USER", PermissionCode.WORKORDER_READ)
+        connection.grantPermission("USER", PermissionCode.VEHICLE_LONG_TERM_READ)
+        connection.createStatement().use {
+            it.executeUpdate("INSERT INTO user_permission_overrides (user_id, permission_code, effect) VALUES ($userId, 'schedule.read', 'DENY')")
+            it.executeUpdate("INSERT INTO user_permission_overrides (user_id, permission_code, effect) VALUES ($userId, 'admin.audit.read', 'ALLOW')")
+        }
+        val repository = AuthorizationRepository(database.dataSource())
+        val jdbc = legacyEffectivePermissions(database.dataSource(), userId)
+        val jooq = repository.effectivePermissions(userId)
+        assertEquals(jdbc, jooq)
+        assertEquals(setOf(PermissionCode.WORKORDER_READ, PermissionCode.VEHICLE_LONG_TERM_READ, PermissionCode.ADMIN_AUDIT_READ), jooq)
+        assertEquals(emptySet<PermissionCode>(), repository.effectivePermissions(adminId))
+    }
+
+    private fun legacyEffectivePermissions(dataSource: DataSource, userId: Long): Set<PermissionCode> =
+        dataSource.connection.use { connection ->
+            val roleGrants = connection.prepareStatement(
+                "SELECT DISTINCT rp.permission_code FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN role_permissions rp ON rp.role_code = ur.role_code WHERE u.id = ? AND u.status = 'ACTIVE'",
+            ).use { statement ->
+                statement.setLong(1, userId)
+                statement.executeQuery().use { result -> buildSet { while (result.next()) PermissionCode.fromCode(result.getString(1))?.let(::add) } }
+            }
+            val overrides = connection.prepareStatement(
+                "SELECT permission_code, effect FROM user_permission_overrides WHERE user_id = ?",
+            ).use { statement ->
+                statement.setLong(1, userId)
+                statement.executeQuery().use { result -> buildMap { while (result.next()) PermissionCode.fromCode(result.getString(1))?.let { put(it, PermissionEffect.valueOf(result.getString(2))) } } }
+            }
+            PermissionCode.entries.filterTo(linkedSetOf()) { code ->
+                when (overrides[code]) {
+                    PermissionEffect.DENY -> false
+                    PermissionEffect.ALLOW -> true
+                    null -> code in roleGrants
+                }
+            }
+        }
+
 }

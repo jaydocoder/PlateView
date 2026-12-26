@@ -1,22 +1,30 @@
 package com.jaydocoder.plateview.server.workorder
 
+import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
+import com.jaydocoder.plateview.server.jooq.tables.ClientCatalogState.CLIENT_CATALOG_STATE
+import com.jaydocoder.plateview.server.jooq.tables.WechatRebuildRuns.WECHAT_REBUILD_RUNS
+import com.jaydocoder.plateview.server.jooq.tables.WechatSources.WECHAT_SOURCES
+import com.jaydocoder.plateview.server.jooq.tables.WorkOrderAttachmentManifestState.WORK_ORDER_ATTACHMENT_MANIFEST_STATE
+import com.jaydocoder.plateview.server.jooq.tables.WorkOrderCatalogState.WORK_ORDER_CATALOG_STATE
+import com.jaydocoder.plateview.server.jooq.tables.WorkOrderImages.WORK_ORDER_IMAGES
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.sql.Connection
 import java.time.Instant
 import java.time.OffsetDateTime
-import java.util.UUID
-import java.io.File
-import java.security.MessageDigest
-import java.nio.file.Files
 import java.time.ZoneOffset
+import java.util.UUID
 import javax.sql.DataSource
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.jooq.impl.DSL
 
 internal class WechatRebuildLockedException(message: String) : IllegalStateException(message)
 
@@ -57,20 +65,25 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
         require(active == null) { "当前存在微信重构批次，请先完成或取消后再恢复" }
         val runId = UUID.randomUUID()
         transaction { connection ->
-            connection.prepareStatement(
-                "INSERT INTO wechat_rebuild_runs(run_id, actor_id, status, expires_at, backup_path, backup_sha256, preview_report) VALUES (?, ?, 'LOCKED', CURRENT_TIMESTAMP + INTERVAL '60 minutes', ?, ?, ?::jsonb)",
-            ).use { statement ->
-                statement.setObject(1, runId)
-                statement.setLong(2, actorId)
-                statement.setString(3, file.absolutePath)
-                statement.setString(4, backup.sha256)
-                statement.setString(5, "{\"restore\":1}")
-                statement.executeUpdate()
-            }
+            dsl(connection).insertInto(WECHAT_REBUILD_RUNS)
+                .set(DSL.field("run_id", UUID::class.java), runId)
+                .set(DSL.field("actor_id", Long::class.java), actorId)
+                .set(DSL.field("status", String::class.java), "LOCKED")
+                .set(DSL.field("expires_at", java.sql.Timestamp::class.java), java.sql.Timestamp.from(Instant.now().plusSeconds(3600)))
+                .set(DSL.field("backup_path", String::class.java), file.absolutePath)
+                .set(DSL.field("backup_sha256", String::class.java), backup.sha256)
+                .set(jsonbField("preview_report"), jsonb("{\"restore\":1}"))
+                .execute()
         }
         val script = System.getenv("PLATEVIEW_RESTORE_SCRIPT")?.trim().orEmpty()
         if (script.isBlank()) {
-            transaction { connection -> connection.prepareStatement("UPDATE wechat_rebuild_runs SET status = 'FAILED', last_error = ? WHERE run_id = ?").use { it.setString(1, "服务端未配置数据库恢复脚本"); it.setObject(2, runId); it.executeUpdate() } }
+            transaction { connection ->
+                dsl(connection).update(WECHAT_REBUILD_RUNS)
+                    .set(DSL.field("status", String::class.java), "FAILED")
+                    .set(DSL.field("last_error", String::class.java), "服务端未配置数据库恢复脚本")
+                    .where(DSL.field("run_id").eq(runId))
+                    .execute()
+            }
             throw IllegalArgumentException("服务端未配置数据库恢复脚本，已拒绝执行恢复")
         }
         return try {
@@ -79,23 +92,31 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
             val exitCode = process.waitFor()
             require(exitCode == 0) { "数据库恢复脚本失败：${output.take(500)}" }
             transaction { connection ->
-                connection.prepareStatement("UPDATE wechat_rebuild_runs SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP, last_error = NULL WHERE status IN ('BACKUP_VERIFYING', 'LOCKED', 'CLEANING', 'REBUILDING', 'VERIFYING')").use { it.executeUpdate() }
+                dsl(connection).update(WECHAT_REBUILD_RUNS)
+                    .set(DSL.field("status", String::class.java), "COMPLETED")
+                    .set(DSL.field("completed_at", java.sql.Timestamp::class.java), java.sql.Timestamp.from(Instant.now()))
+                    .setNull(DSL.field("last_error", String::class.java))
+                    .where(DSL.field("status").`in`("BACKUP_VERIFYING", "LOCKED", "CLEANING", "REBUILDING", "VERIFYING"))
+                    .execute()
             }
             WechatBackupRestoreResponse(backupId, true, "恢复脚本已完成，客户端需要重新确认微信目录")
         } catch (error: Throwable) {
-            runCatching { transaction { connection -> connection.prepareStatement("UPDATE wechat_rebuild_runs SET status = 'FAILED', last_error = ? WHERE run_id = ?").use { it.setString(1, error.message?.take(500)); it.setObject(2, runId); it.executeUpdate() } } }
+            runCatching {
+                transaction { connection ->
+                    dsl(connection).update(WECHAT_REBUILD_RUNS)
+                        .set(DSL.field("status", String::class.java), "FAILED")
+                        .set(DSL.field("last_error", String::class.java), error.message?.take(500))
+                        .where(DSL.field("run_id").eq(runId))
+                        .execute()
+                }
+            }
             throw error
         }
     }
+
     fun assertUploadAllowed() {
         dataSource.connection.use { connection ->
-            val active = connection.prepareStatement(
-                "SELECT run_id, status FROM wechat_rebuild_runs WHERE status IN ('BACKUP_VERIFYING','LOCKED','CLEANING','REBUILDING','VERIFYING') AND expires_at > CURRENT_TIMESTAMP LIMIT 1",
-            ).use { statement ->
-                statement.executeQuery().use { result ->
-                    if (!result.next()) null else result.getString("run_id") to result.getString("status")
-                }
-            }
+            val active = activeRun(connection)
             active?.let { (runId, status) ->
                 throw WechatRebuildLockedException("微信数据正在重建（批次$runId，状态$status），暂时拒绝上传")
             }
@@ -104,21 +125,16 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
 
     fun preview(actorId: Long, expiresAt: Instant): WechatRebuildRunResponse = transaction { connection ->
         expireStaleRuns(connection)
-        val active = connection.prepareStatement(
-            "SELECT run_id FROM wechat_rebuild_runs WHERE status IN ('BACKUP_VERIFYING','LOCKED','CLEANING','REBUILDING','VERIFYING') AND expires_at > CURRENT_TIMESTAMP ORDER BY created_at DESC LIMIT 1",
-        ).use { statement -> statement.executeQuery().use { result -> if (result.next()) result.getObject("run_id", UUID::class.java) else null } }
+        val active = activeRunId(connection)
         if (active != null) return@transaction readRun(connection, active)!!
         val runId = UUID.randomUUID()
         val report = connection.countPreview()
-        connection.prepareStatement(
-            "INSERT INTO wechat_rebuild_runs(run_id, actor_id, expires_at, preview_report) VALUES (?, ?, ?, ?::jsonb)",
-        ).use { statement ->
-            statement.setObject(1, runId)
-            statement.setLong(2, actorId)
-            statement.setObject(3, java.sql.Timestamp.from(expiresAt))
-            statement.setString(4, report.toString())
-            statement.executeUpdate()
-        }
+        dsl(connection).insertInto(WECHAT_REBUILD_RUNS)
+            .set(DSL.field("run_id", UUID::class.java), runId)
+            .set(DSL.field("actor_id", Long::class.java), actorId)
+            .set(DSL.field("expires_at", java.sql.Timestamp::class.java), java.sql.Timestamp.from(expiresAt))
+            .set(jsonbField("preview_report"), jsonb(report.toString()))
+            .execute()
         readRun(connection, runId)!!
     }
 
@@ -128,12 +144,11 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
         require(current.actorId == actorId) { "只能操作自己创建的重建批次" }
         require(current.status == "PREVIEW") { "只有预览状态的批次可以加锁" }
         require(OffsetDateTime.parse(current.expiresAt).toInstant().isAfter(Instant.now())) { "重建批次预览已过期" }
-        connection.prepareStatement(
-            "UPDATE wechat_rebuild_runs SET status = 'BACKUP_VERIFYING', locked_at = CURRENT_TIMESTAMP WHERE run_id = ?",
-        ).use { statement ->
-            statement.setObject(1, runId)
-            statement.executeUpdate()
-        }
+        dsl(connection).update(WECHAT_REBUILD_RUNS)
+            .set(DSL.field("status", String::class.java), "BACKUP_VERIFYING")
+            .set(DSL.field("locked_at", java.sql.Timestamp::class.java), java.sql.Timestamp.from(Instant.now()))
+            .where(DSL.field("run_id").eq(runId))
+            .execute()
         readRun(connection, runId)!!
     }
 
@@ -155,12 +170,13 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
         require(file.isFile) { "备份文件不存在，且首次自动备份未生成" }
         val digest = MessageDigest.getInstance("SHA-256").digest(file.inputStream().use { it.readBytes() }).joinToString("") { "%02x".format(it) }
         require(expectedSha256.isNullOrBlank() || expectedSha256.equals(digest, ignoreCase = true)) { "备份校验值不匹配" }
-        connection.prepareStatement("UPDATE wechat_rebuild_runs SET status = 'LOCKED', backup_path = ?, backup_sha256 = ?, locked_at = CURRENT_TIMESTAMP WHERE run_id = ?").use { statement ->
-            statement.setString(1, file.absolutePath)
-            statement.setString(2, digest)
-            statement.setObject(3, runId)
-            statement.executeUpdate()
-        }
+        dsl(connection).update(WECHAT_REBUILD_RUNS)
+            .set(DSL.field("status", String::class.java), "LOCKED")
+            .set(DSL.field("backup_path", String::class.java), file.absolutePath)
+            .set(DSL.field("backup_sha256", String::class.java), digest)
+            .set(DSL.field("locked_at", java.sql.Timestamp::class.java), java.sql.Timestamp.from(Instant.now()))
+            .where(DSL.field("run_id").eq(runId))
+            .execute()
         readRun(connection, runId)!!
     }
 
@@ -191,7 +207,6 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
         return file
     }
 
-
     fun clean(actorId: Long, runId: UUID, confirmation: String): WechatRebuildRunResponse = transaction { connection ->
         require(confirmation == runId.toString()) { "确认标识必须等于重建批次编号" }
         val current = readRunForUpdate(connection, runId) ?: throw IllegalArgumentException("重建批次不存在")
@@ -202,17 +217,18 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
         require(current.status == "LOCKED") { "重建批次必须先完成备份验证" }
         require(!current.backupSha256.isNullOrBlank()) { "必须先完成备份验证" }
         require(OffsetDateTime.parse(current.expiresAt).toInstant().isAfter(Instant.now())) { "重建维护锁已过期" }
-        connection.prepareStatement("UPDATE wechat_rebuild_runs SET status = 'CLEANING' WHERE run_id = ?").use { it.setObject(1, runId); it.executeUpdate() }
+        dsl(connection).update(WECHAT_REBUILD_RUNS)
+            .set(DSL.field("status", String::class.java), "CLEANING")
+            .where(DSL.field("run_id").eq(runId))
+            .execute()
         val fileReport = connection.attachmentFileReport()
         val deleted = connection.cleanWechatData()
-        connection.prepareStatement(
-            "UPDATE wechat_rebuild_runs SET status = 'REBUILDING', deleted_counts = ?::jsonb, file_report = ?::jsonb WHERE run_id = ?",
-        ).use { statement ->
-            statement.setString(1, deleted.toString())
-            statement.setString(2, fileReport.toString())
-            statement.setObject(3, runId)
-            statement.executeUpdate()
-        }
+        dsl(connection).update(WECHAT_REBUILD_RUNS)
+            .set(DSL.field("status", String::class.java), "REBUILDING")
+            .set(jsonbField("deleted_counts"), jsonb(deleted.toString()))
+            .set(jsonbField("file_report"), jsonb(fileReport.toString()))
+            .where(DSL.field("run_id").eq(runId))
+            .execute()
         readRun(connection, runId)!!
     }
 
@@ -242,12 +258,11 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
             put("missing", JsonPrimitive(missing))
             put("rejected", JsonPrimitive(rejected))
         }
-        connection.prepareStatement("UPDATE wechat_rebuild_runs SET file_report = ?::jsonb, status = ? WHERE run_id = ?").use { statement ->
-            statement.setString(1, report.toString())
-            statement.setString(2, if (rejected == 0) "REBUILDING" else "FAILED")
-            statement.setObject(3, runId)
-            statement.executeUpdate()
-        }
+        dsl(connection).update(WECHAT_REBUILD_RUNS)
+            .set(jsonbField("file_report"), jsonb(report.toString()))
+            .set(DSL.field("status", String::class.java), if (rejected == 0) "REBUILDING" else "FAILED")
+            .where(DSL.field("run_id").eq(runId))
+            .execute()
         readRun(connection, runId)!!
     }
 
@@ -256,14 +271,11 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
         require(current.actorId == actorId) { "只能操作自己创建的重建批次" }
         val retryableFalsePositive = current.status == "FAILED" && current.lastError == "微信业务表仍有残留数据"
         require(current.status == "REBUILDING" || current.status == "VERIFYING" || retryableFalsePositive) { "当前批次不在重建阶段" }
-        // 清理事务在进入 REBUILDING 前已经完成。之后采集器可以立即写入新数据，
-        // 因此不能再用“业务表必须为空”判断清理是否成功，否则正常重传会被误报为残留。
-        connection.prepareStatement(
-            "UPDATE wechat_rebuild_runs SET status = 'VERIFYING', last_error = NULL WHERE run_id = ?",
-        ).use { statement ->
-            statement.setObject(1, runId)
-            statement.executeUpdate()
-        }
+        dsl(connection).update(WECHAT_REBUILD_RUNS)
+            .set(DSL.field("status", String::class.java), "VERIFYING")
+            .setNull(DSL.field("last_error", String::class.java))
+            .where(DSL.field("run_id").eq(runId))
+            .execute()
         readRun(connection, runId)!!
     }
 
@@ -271,139 +283,172 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
         val current = readRunForUpdate(connection, runId) ?: throw IllegalArgumentException("重建批次不存在")
         require(current.actorId == actorId) { "只能操作自己创建的重建批次" }
         require(current.status != "COMPLETED" && current.status != "CANCELLED") { "重建批次已经结束" }
-        connection.prepareStatement(
-            "UPDATE wechat_rebuild_runs SET status = ?, completed_at = CURRENT_TIMESTAMP WHERE run_id = ?",
-        ).use { statement ->
-            statement.setString(1, if (success) "COMPLETED" else "CANCELLED")
-            statement.setObject(2, runId)
-            statement.executeUpdate()
-        }
+        dsl(connection).update(WECHAT_REBUILD_RUNS)
+            .set(DSL.field("status", String::class.java), if (success) "COMPLETED" else "CANCELLED")
+            .set(DSL.field("completed_at", java.sql.Timestamp::class.java), java.sql.Timestamp.from(Instant.now()))
+            .where(DSL.field("run_id").eq(runId))
+            .execute()
         readRun(connection, runId)!!
     }
 
     fun current(): WechatRebuildRunResponse? = dataSource.connection.use { connection ->
-        connection.prepareStatement(
-            "SELECT run_id FROM wechat_rebuild_runs WHERE status IN ('BACKUP_VERIFYING','LOCKED','CLEANING','REBUILDING','VERIFYING') AND expires_at > CURRENT_TIMESTAMP ORDER BY created_at DESC LIMIT 1",
-        ).use { statement ->
-            statement.executeQuery().use { result ->
-                if (!result.next()) null else readRun(connection, result.getObject("run_id", UUID::class.java))
-            }
-        }
+        val runId = activeRunId(connection) ?: return@use null
+        readRun(connection, runId)
     }
 
     fun collectorStatus(): WechatCollectorRebuildStatus = dataSource.connection.use { connection ->
-        val generation = connection.prepareStatement("SELECT rebuild_generation FROM client_catalog_state WHERE id = 1").use { statement ->
-            statement.executeQuery().use { result -> if (result.next()) result.getLong(1) else 0L }
-        }
-        val active = connection.prepareStatement("SELECT status FROM wechat_rebuild_runs WHERE status IN ('BACKUP_VERIFYING','LOCKED','CLEANING','REBUILDING','VERIFYING') AND expires_at > CURRENT_TIMESTAMP ORDER BY created_at DESC LIMIT 1").use { statement ->
-            statement.executeQuery().use { result -> if (result.next()) result.getString(1) else null }
-        }
+        val dsl = dsl(connection)
+        val generation = dsl.select(DSL.field("rebuild_generation", Long::class.java))
+            .from(CLIENT_CATALOG_STATE)
+            .where(DSL.field("id").eq(1))
+            .fetchOne(0, Long::class.java) ?: 0L
+        val active = dsl.select(DSL.field("status", String::class.java))
+            .from(WECHAT_REBUILD_RUNS)
+            .where(DSL.field("status").`in`(*ACTIVE_STATUSES))
+            .and(DSL.field("expires_at").gt(DSL.field("CURRENT_TIMESTAMP")))
+            .orderBy(DSL.field("created_at").desc())
+            .limit(1)
+            .fetchOne(0, String::class.java)
         WechatCollectorRebuildStatus(generation, active)
     }
 
+    private fun activeRun(connection: Connection): Pair<String, String>? = dsl(connection)
+        .select(DSL.field("run_id", String::class.java), DSL.field("status", String::class.java))
+        .from(WECHAT_REBUILD_RUNS)
+        .where(DSL.field("status").`in`(*ACTIVE_STATUSES))
+        .and(DSL.field("expires_at").gt(DSL.field("CURRENT_TIMESTAMP")))
+        .limit(1)
+        .fetchOne()
+        ?.let { it.get(0, String::class.java) to it.get(1, String::class.java) }
+
+    private fun activeRunId(connection: Connection): UUID? = dsl(connection)
+        .select(DSL.field("run_id", UUID::class.java))
+        .from(WECHAT_REBUILD_RUNS)
+        .where(DSL.field("status").`in`(*ACTIVE_STATUSES))
+        .and(DSL.field("expires_at").gt(DSL.field("CURRENT_TIMESTAMP")))
+        .orderBy(DSL.field("created_at").desc())
+        .limit(1)
+        .fetchOne(0, UUID::class.java)
+
+    private fun jsonbField(name: String) = DSL.field(name, org.jooq.JSONB::class.java)
+    private fun jsonb(value: String) = org.jooq.JSONB.valueOf(value)
+
     private fun Connection.countPreview(): JsonObject = buildJsonObject {
         COUNT_TABLES.forEach { table ->
-            prepareStatement("SELECT COUNT(*) FROM $table").use { statement ->
-                statement.executeQuery().use { result ->
-                    result.next()
-                    put(table, JsonPrimitive(result.getLong(1)))
-                }
-            }
+            val count = dsl(this@countPreview).selectCount().from(DSL.table(table)).fetchOne(0, Long::class.java) ?: 0L
+            put(table, JsonPrimitive(count))
         }
     }
 
     private fun Connection.cleanWechatData(): JsonObject = buildJsonObject {
         // 批量销毁微信业务数据时跳过归并触发器，避免删除命令与替代主记录触发器互相修改同一行。
-        prepareStatement("ALTER TABLE work_order_records DISABLE TRIGGER USER").use { it.executeUpdate() }
-        prepareStatement("ALTER TABLE wechat_messages DISABLE TRIGGER USER").use { it.executeUpdate() }
-        val statements = listOf(
-            "client_attachment_cache_status",
-            "client_attachment_cache_summary",
-            "work_order_people",
-            "work_order_vehicles",
-            "work_order_images",
-            "wechat_attachment_upload_tasks",
-            "wechat_sync_watermarks",
-            "wechat_sync_batches",
-            "wechat_sync_runs",
-            "work_order_records",
-            "wechat_messages",
-            "work_order_catalog_changes",
-            "wechat_message_catalog_changes",
-        )
-        statements.forEach { table ->
-            val deleted = prepareStatement("DELETE FROM $table").use { it.executeUpdate().toLong() }
+        val dsl = dsl(this@cleanWechatData)
+        dsl.execute(org.jooq.impl.DSL.sql("ALTER TABLE work_order_records DISABLE TRIGGER USER"))
+        dsl.execute(org.jooq.impl.DSL.sql("ALTER TABLE wechat_messages DISABLE TRIGGER USER"))
+        CLEAN_TABLES.forEach { table ->
+            val deleted = dsl.deleteFrom(DSL.table(table)).execute().toLong()
             put(table, JsonPrimitive(deleted))
         }
-        prepareStatement("ALTER TABLE work_order_records ENABLE TRIGGER USER").use { it.executeUpdate() }
-        prepareStatement("ALTER TABLE wechat_messages ENABLE TRIGGER USER").use { it.executeUpdate() }
-        prepareStatement("UPDATE wechat_sources SET latest_message_at = NULL, last_uploaded_at = NULL, collector_status = 'OFFLINE', backlog_count = 0, error_code = NULL").use { it.executeUpdate() }
-        prepareStatement("UPDATE work_order_catalog_state SET revision = revision + 1 WHERE id = 1").use { it.executeUpdate() }
-        prepareStatement("UPDATE work_order_attachment_manifest_state SET revision = revision + 1 WHERE id = 1").use { it.executeUpdate() }
-        prepareStatement("UPDATE client_catalog_state SET rebuild_generation = rebuild_generation + 1 WHERE id = 1").use { it.executeUpdate() }
+        dsl.execute(org.jooq.impl.DSL.sql("ALTER TABLE work_order_records ENABLE TRIGGER USER"))
+        dsl.execute(org.jooq.impl.DSL.sql("ALTER TABLE wechat_messages ENABLE TRIGGER USER"))
+        dsl.update(WECHAT_SOURCES)
+            .setNull(DSL.field("latest_message_at", java.sql.Timestamp::class.java))
+            .setNull(DSL.field("last_uploaded_at", java.sql.Timestamp::class.java))
+            .set(DSL.field("collector_status", String::class.java), "OFFLINE")
+            .set(DSL.field("backlog_count", Int::class.java), 0)
+            .setNull(DSL.field("error_code", String::class.java))
+            .execute()
+        dsl.update(WORK_ORDER_CATALOG_STATE)
+            .set(DSL.field("revision", Int::class.java), DSL.field("revision", Int::class.java).add(1))
+            .where(DSL.field("id").eq(1))
+            .execute()
+        dsl.update(WORK_ORDER_ATTACHMENT_MANIFEST_STATE)
+            .set(DSL.field("revision", Int::class.java), DSL.field("revision", Int::class.java).add(1))
+            .where(DSL.field("id").eq(1))
+            .execute()
+        dsl.update(CLIENT_CATALOG_STATE)
+            .set(DSL.field("rebuild_generation", Long::class.java), DSL.field("rebuild_generation", Long::class.java).add(1))
+            .where(DSL.field("id").eq(1))
+            .execute()
     }
 
     private fun Connection.attachmentFileReport(): JsonObject = buildJsonObject {
         val paths = mutableListOf<JsonPrimitive>()
-        prepareStatement("SELECT original_path, preview_path, thumbnail_path FROM work_order_images").use { statement ->
-            statement.executeQuery().use { result ->
-                while (result.next()) listOf(1, 2, 3).mapNotNull { index -> result.getString(index) }.forEach { paths += JsonPrimitive(it) }
-            }
+        dsl(this@attachmentFileReport).select(
+            DSL.field("original_path", String::class.java),
+            DSL.field("preview_path", String::class.java),
+            DSL.field("thumbnail_path", String::class.java),
+        ).from(WORK_ORDER_IMAGES).fetch().forEach { record ->
+            listOf(0, 1, 2).mapNotNull { index -> record.get(index, String::class.java) }.forEach { paths += JsonPrimitive(it) }
         }
         put("paths", JsonArray(paths))
         put("listed", JsonPrimitive(paths.size))
     }
 
-    private fun readRun(connection: Connection, runId: UUID): WechatRebuildRunResponse? = connection.prepareStatement(
-        "SELECT run_id, actor_id, status, created_at, locked_at, expires_at, completed_at, backup_path, backup_sha256, preview_report, deleted_counts, file_report, last_error FROM wechat_rebuild_runs WHERE run_id = ?",
-    ).use { statement ->
-        statement.setObject(1, runId)
-        statement.executeQuery().use { result -> if (!result.next()) null else result.toResponse() }
-    }
+    private fun readRun(connection: Connection, runId: UUID): WechatRebuildRunResponse? = dsl(connection)
+        .select(
+            DSL.field("run_id", UUID::class.java),
+            DSL.field("actor_id", Long::class.java),
+            DSL.field("status", String::class.java),
+            DSL.field("created_at", java.sql.Timestamp::class.java),
+            DSL.field("locked_at", java.sql.Timestamp::class.java),
+            DSL.field("expires_at", java.sql.Timestamp::class.java),
+            DSL.field("completed_at", java.sql.Timestamp::class.java),
+            DSL.field("backup_path", String::class.java),
+            DSL.field("backup_sha256", String::class.java),
+            DSL.field("preview_report::text", String::class.java),
+            DSL.field("deleted_counts::text", String::class.java),
+            DSL.field("file_report::text", String::class.java),
+            DSL.field("last_error", String::class.java),
+        )
+        .from(WECHAT_REBUILD_RUNS)
+        .where(DSL.field("run_id").eq(runId))
+        .fetchOne()
+        ?.let { record ->
+            WechatRebuildRunResponse(
+                runId = record.get(0, UUID::class.java).toString(),
+                actorId = record.get(1, Long::class.java),
+                status = record.get(2, String::class.java),
+                createdAt = record.get(3, java.sql.Timestamp::class.java).toInstant().toString(),
+                lockedAt = record.get(4, java.sql.Timestamp::class.java)?.toInstant()?.toString(),
+                expiresAt = record.get(5, java.sql.Timestamp::class.java).toInstant().toString(),
+                completedAt = record.get(6, java.sql.Timestamp::class.java)?.toInstant()?.toString(),
+                backupPath = record.get(7, String::class.java),
+                backupSha256 = record.get(8, String::class.java),
+                previewReport = Json.parseToJsonElement(record.get(9, String::class.java) ?: "{}").jsonObject,
+                deletedCounts = Json.parseToJsonElement(record.get(10, String::class.java) ?: "{}").jsonObject,
+                fileReport = Json.parseToJsonElement(record.get(11, String::class.java) ?: "{}").jsonObject,
+                lastError = record.get(12, String::class.java),
+            )
+        }
 
     private fun readRunForUpdate(connection: Connection, runId: UUID): WechatRebuildRunResponse? {
-        connection.prepareStatement("SELECT run_id FROM wechat_rebuild_runs WHERE run_id = ? FOR UPDATE").use { statement ->
-            statement.setObject(1, runId)
-            statement.executeQuery().use { if (!it.next()) return null }
-        }
+        val found = dsl(connection).selectOne()
+            .from(WECHAT_REBUILD_RUNS)
+            .where(DSL.field("run_id").eq(runId))
+            .forUpdate()
+            .fetchOne()
+            ?: return null
         return readRun(connection, runId)
     }
 
-    private fun java.sql.ResultSet.toResponse(): WechatRebuildRunResponse = WechatRebuildRunResponse(
-        runId = getObject("run_id", UUID::class.java).toString(),
-        actorId = getLong("actor_id"),
-        status = getString("status"),
-        createdAt = getTimestamp("created_at").toInstant().toString(),
-        lockedAt = getTimestamp("locked_at")?.toInstant()?.toString(),
-        expiresAt = getTimestamp("expires_at").toInstant().toString(),
-        completedAt = getTimestamp("completed_at")?.toInstant()?.toString(),
-        backupPath = getString("backup_path"),
-        backupSha256 = getString("backup_sha256"),
-        previewReport = Json.parseToJsonElement(getString("preview_report")).jsonObject,
-        deletedCounts = Json.parseToJsonElement(getString("deleted_counts")).jsonObject,
-        fileReport = Json.parseToJsonElement(getString("file_report")).jsonObject,
-        lastError = getString("last_error"),
-    )
+    private fun dsl(connection: Connection) = org.jooq.impl.DSL.using(connection, org.jooq.SQLDialect.POSTGRES)
 
-    private fun <T> transaction(block: (Connection) -> T): T = dataSource.connection.use { connection ->
-        connection.autoCommit = false
-        try {
-            block(connection).also { connection.commit() }
-        } catch (error: Throwable) {
-            runCatching { connection.rollback() }
-            throw error
-        }
-    }
+    private fun <T> transaction(block: (Connection) -> T): T = JooqConfiguration.transaction(dataSource, block)
 
     private fun expireStaleRuns() = transaction { connection -> expireStaleRuns(connection) }
 
     private fun expireStaleRuns(connection: Connection) {
-        connection.prepareStatement(
-            "UPDATE wechat_rebuild_runs SET status = 'FAILED', last_error = '维护批次已过期，已自动释放活动锁' WHERE status IN ('BACKUP_VERIFYING','LOCKED','CLEANING','REBUILDING','VERIFYING') AND expires_at <= CURRENT_TIMESTAMP",
-        ).use { it.executeUpdate() }
+        dsl(connection).update(WECHAT_REBUILD_RUNS)
+            .set(DSL.field("status", String::class.java), "FAILED")
+            .set(DSL.field("last_error", String::class.java), "维护批次已过期，已自动释放活动锁")
+            .where(DSL.field("status").`in`(*ACTIVE_STATUSES))
+            .and(DSL.field("expires_at").le(DSL.field("CURRENT_TIMESTAMP")))
+            .execute()
     }
 
     companion object {
+        private val ACTIVE_STATUSES = arrayOf("BACKUP_VERIFYING", "LOCKED", "CLEANING", "REBUILDING", "VERIFYING")
         private val COUNT_TABLES = listOf(
             "wechat_messages",
             "work_order_records",
@@ -418,6 +463,21 @@ internal class WechatRebuildService(private val dataSource: DataSource) {
             "wechat_message_catalog_changes",
             "client_attachment_cache_status",
             "client_attachment_cache_summary",
+        )
+        private val CLEAN_TABLES = listOf(
+            "client_attachment_cache_status",
+            "client_attachment_cache_summary",
+            "work_order_people",
+            "work_order_vehicles",
+            "work_order_images",
+            "wechat_attachment_upload_tasks",
+            "wechat_sync_watermarks",
+            "wechat_sync_batches",
+            "wechat_sync_runs",
+            "work_order_records",
+            "wechat_messages",
+            "work_order_catalog_changes",
+            "wechat_message_catalog_changes",
         )
     }
 }

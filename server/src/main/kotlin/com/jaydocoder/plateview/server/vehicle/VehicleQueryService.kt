@@ -1,7 +1,16 @@
 package com.jaydocoder.plateview.server.vehicle
 
+import com.jaydocoder.plateview.server.auth.AuthorizationService
+import com.jaydocoder.plateview.server.auth.PermissionCode
+import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
+import com.jaydocoder.plateview.server.jooq.tables.LongTermProfiles.LONG_TERM_PROFILES
+import com.jaydocoder.plateview.server.jooq.tables.ResidentProfiles.RESIDENT_PROFILES
+import com.jaydocoder.plateview.server.jooq.tables.Users.USERS
+import com.jaydocoder.plateview.server.jooq.tables.VehicleCatalogChanges.VEHICLE_CATALOG_CHANGES
+import com.jaydocoder.plateview.server.jooq.tables.VehicleCatalogState.VEHICLE_CATALOG_STATE
+import com.jaydocoder.plateview.server.jooq.tables.VehicleQueryEvents.VEHICLE_QUERY_EVENTS
+import com.jaydocoder.plateview.server.jooq.tables.Vehicles.VEHICLES
 import java.sql.Connection
-import java.sql.ResultSet
 import javax.sql.DataSource
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -9,27 +18,21 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import org.jooq.impl.DSL
 
 internal class VehicleQueryService(
     private val dataSource: DataSource,
 ) {
-    fun accessScope(userId: Long): VehicleAccessScope = dataSource.connection.use { connection ->
-        connection.prepareStatement(
-            "SELECT username, role, other_long_term_access_enabled, resident_remarks_access_enabled FROM users WHERE id = ?",
-        ).use { statement ->
-            statement.setLong(1, userId)
-            statement.executeQuery().use { result ->
-                check(result.next()) { "当前账号不存在" }
-                if (result.getString("username") == "admin" && result.getString("role") == "ADMIN") {
-                    VehicleAccessScope.fullAccess()
-                } else {
-                    VehicleAccessScope(
-                        otherLongTermAccessEnabled = result.getBoolean("other_long_term_access_enabled"),
-                        residentRemarksAccessEnabled = result.getBoolean("resident_remarks_access_enabled"),
-                    )
-                }
-            }
+    fun accessScope(userId: Long): VehicleAccessScope {
+        dataSource.connection.use { connection ->
+            val dsl = JooqConfiguration.dsl(connection)
+            check(dsl.selectOne().from(USERS).where(DSL.field("id").eq(userId)).fetchOne() != null) { "当前账号不存在" }
         }
+        val permissions = AuthorizationService(dataSource).effectivePermissions(userId)
+        return VehicleAccessScope(
+            otherLongTermAccessEnabled = PermissionCode.VEHICLE_LONG_TERM_READ in permissions,
+            residentRemarksAccessEnabled = PermissionCode.VEHICLE_RESIDENT_REMARKS_READ in permissions,
+        )
     }
 
     fun search(keyword: String, accessScope: VehicleAccessScope, limit: Int = MAXIMUM_SEARCH_RESULT_COUNT): List<VehicleSearchCandidate> {
@@ -56,71 +59,32 @@ internal class VehicleQueryService(
         if (isCompletePlateNumber(normalizedKeyword)) {
             queryExactPlate(normalizedKeyword, accessScope, limit).takeIf(List<*>::isNotEmpty)?.let { return it }
         }
-        return prepareStatement(SEARCH_VEHICLES).use { statement ->
-            statement.setString(1, VehicleCategory.RESIDENT.name)
-            statement.setString(2, normalizedKeyword)
-            statement.setString(3, "$normalizedKeyword%")
-            statement.setString(4, normalizedKeyword)
-            statement.setString(5, "%$normalizedKeyword%")
-            statement.setBoolean(6, accessScope.otherLongTermAccessEnabled)
-            statement.setInt(7, limit)
-            statement.executeQuery().use { result ->
-                buildList {
-                    while (result.next()) {
-                        result.toSearchCandidate(accessScope)
-                            .takeIf { it.isVisibleTo(accessScope) }
-                            ?.let(::add)
-                    }
-                }
-            }
-        }
+        return searchVehicles(normalizedKeyword, accessScope, limit)
+            .mapNotNull { it.toSearchCandidate(accessScope).takeIf { candidate -> candidate.isVisibleTo(accessScope) } }
     }
 
     private fun Connection.queryExactPlate(
         normalizedPlate: String,
         accessScope: VehicleAccessScope,
         limit: Int,
-    ): List<VehicleSearchCandidate> = prepareStatement(SEARCH_EXACT_PLATE).use { statement ->
-        statement.setString(1, normalizedPlate)
-        statement.setBoolean(2, accessScope.otherLongTermAccessEnabled)
-        statement.setString(3, VehicleCategory.RESIDENT.name)
-        statement.setInt(4, limit)
-        statement.executeQuery().use { result ->
-            buildList {
-                while (result.next()) {
-                    result.toSearchCandidate(accessScope)
-                        .takeIf { it.isVisibleTo(accessScope) }
-                        ?.let(::add)
-                }
-            }
-        }
-    }
+    ): List<VehicleSearchCandidate> = searchExactPlate(normalizedPlate, accessScope, limit)
+        .mapNotNull { it.toSearchCandidate(accessScope).takeIf { candidate -> candidate.isVisibleTo(accessScope) } }
 
     fun findDetail(vehicleId: Long, accessScope: VehicleAccessScope): VehicleDetail? {
         require(vehicleId > 0) { "车辆标识无效" }
-        return dataSource.connection.use { connection -> connection.findDetail(vehicleId, accessScope) }
+        return vehicleDetailQuery(vehicleId, accessScope).fetchOne()?.toVehicleDetail()?.filteredFor(accessScope)
     }
-
-    private fun Connection.findDetail(vehicleId: Long, accessScope: VehicleAccessScope): VehicleDetail? =
-        prepareStatement(SELECT_VEHICLE_DETAIL).use { statement ->
-            statement.setLong(1, vehicleId)
-            statement.setBoolean(2, accessScope.otherLongTermAccessEnabled)
-            statement.executeQuery().use { result ->
-                if (result.next()) result.toVehicleDetail().filteredFor(accessScope) else null
-            }
-        }
 
     fun recordQueryEvent(actorId: Long, vehicle: VehicleDetail) {
         dataSource.connection.use { connection ->
-            connection.prepareStatement(
-                "INSERT INTO vehicle_query_events (actor_id, vehicle_id, category, vehicle_type) VALUES (?, ?, ?, ?)",
-            ).use { statement ->
-                statement.setLong(1, actorId)
-                statement.setLong(2, vehicle.id)
-                statement.setString(3, vehicle.category.name)
-                statement.setString(4, vehicle.vehicleType)
-                statement.executeUpdate()
-            }
+            val dsl = JooqConfiguration.dsl(connection)
+            dsl.insertInto(VEHICLE_QUERY_EVENTS)
+                .columns(
+                    DSL.field("actor_id"), DSL.field("vehicle_id"),
+                    DSL.field("category"), DSL.field("vehicle_type"),
+                )
+                .values(actorId, vehicle.id, vehicle.category.name, vehicle.vehicleType)
+                .execute()
         }
     }
 
@@ -130,24 +94,20 @@ internal class VehicleQueryService(
         require(limit in 1..500) { "目录分页大小必须在1到500之间" }
         val revision = catalogVersion(accessScope)
         return dataSource.connection.use { connection ->
-            val items = connection.prepareStatement(CATALOG_VEHICLES).use { statement ->
-                statement.setBoolean(1, accessScope.otherLongTermAccessEnabled)
-                statement.setInt(2, limit)
-                statement.setInt(3, offset.coerceAtLeast(0))
-                statement.executeQuery().use { result ->
-                    buildList {
-                        while (result.next()) {
-                            result.toSearchCandidate(accessScope)
-                                .takeIf { it.isVisibleTo(accessScope) }
-                                ?.let(::add)
-                        }
-                    }
-                }
-            }
-            val total = connection.prepareStatement("SELECT COUNT(*) FROM vehicles WHERE status <> 'DELETED' AND (? OR category <> 'OTHER_LONG_TERM' OR status IN ('BLACKLISTED', 'STRICT_CHECK'))").use { statement ->
-                statement.setBoolean(1, accessScope.otherLongTermAccessEnabled)
-                statement.executeQuery().use { result -> result.next(); result.getInt(1) }
-            }
+            val items = catalogVehicles(accessScope, limit, offset.coerceAtLeast(0))
+                .mapNotNull { it.toSearchCandidate(accessScope).takeIf { candidate -> candidate.isVisibleTo(accessScope) } }
+            val dsl = JooqConfiguration.dsl(connection)
+            val total = dsl.selectCount().from(VEHICLES)
+                .where(DSL.field("status", String::class.java).ne("DELETED"))
+                .and(
+                    if (accessScope.otherLongTermAccessEnabled) {
+                        DSL.trueCondition()
+                    } else {
+                        DSL.field("category", String::class.java).ne("OTHER_LONG_TERM")
+                            .or(DSL.field("status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK"))
+                    },
+                )
+                .fetchOne(0, Int::class.java) ?: 0
             VehicleCatalogPage(revision, total, items)
         }
     }
@@ -163,33 +123,26 @@ internal class VehicleQueryService(
             require(expectedRevision <= currentRevision) { "目标目录版本不能高于服务器当前版本" }
             if (connection.hasVehicleConflictAfter(targetRawRevision)) throw VehicleCatalogVersionConflictException()
             val safeOffset = offset.coerceAtLeast(0)
-            val items = connection.prepareStatement(SELECT_FULL_CATALOG_PAGE).use { statement ->
-                statement.setBoolean(1, accessScope.otherLongTermAccessEnabled)
-                statement.setLong(2, targetRawRevision)
-                statement.setLong(3, targetRawRevision)
-                statement.setInt(4, limit)
-                statement.setInt(5, safeOffset)
-                statement.executeQuery().use { result ->
-                    buildList {
-                        while (result.next()) {
-                            val detail = result.toVehicleDetail()
-                            if (canViewVehicleCandidate(detail.category, detail.status, accessScope)) {
-                                add(detail.visibleInCatalogFor(accessScope))
-                            }
-                        }
-                    }
-                }
+            val items = fullCatalogPage(connection, accessScope, targetRawRevision, limit, safeOffset)
+                .mapNotNull { row ->
+                val detail = row.toVehicleDetail()
+                if (canViewVehicleCandidate(detail.category, detail.status, accessScope)) detail.visibleInCatalogFor(accessScope) else null
             }
-            val total = connection.prepareStatement(
-                "SELECT COUNT(*) FROM vehicles WHERE status <> 'DELETED' " +
-                    "AND (? OR category <> 'OTHER_LONG_TERM' OR status IN ('BLACKLISTED', 'STRICT_CHECK')) " +
-                    "AND created_catalog_revision <= ? AND catalog_revision <= ?",
-            ).use { statement ->
-                statement.setBoolean(1, accessScope.otherLongTermAccessEnabled)
-                statement.setLong(2, targetRawRevision)
-                statement.setLong(3, targetRawRevision)
-                statement.executeQuery().use { result -> result.next(); result.getInt(1) }
-            }
+            val total = JooqConfiguration.dsl(connection)
+                .selectCount()
+                .from(VEHICLES)
+                .where(DSL.field("status", String::class.java).ne("DELETED"))
+                .and(
+                    if (accessScope.otherLongTermAccessEnabled) {
+                        DSL.trueCondition()
+                    } else {
+                        DSL.field("category", String::class.java).ne("OTHER_LONG_TERM")
+                            .or(DSL.field("status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK"))
+                    },
+                )
+                .and(DSL.field("created_catalog_revision", Long::class.java).le(targetRawRevision))
+                .and(DSL.field("catalog_revision", Long::class.java).le(targetRawRevision))
+                .fetchOne(0, Int::class.java) ?: 0
             VehicleFullCatalogPage(expectedRevision, total, items)
         }
     }
@@ -212,38 +165,38 @@ internal class VehicleQueryService(
         require(targetRevision % 4L == expectedBits) { "目标目录权限范围与当前账号不一致" }
         val afterRawRevision = afterRevision / 4L
         val targetRawRevision = targetRevision / 4L
-        val earliestRevision = connection.prepareStatement("SELECT MIN(revision) FROM vehicle_catalog_changes").use { statement ->
-            statement.executeQuery().use { result -> result.next(); result.getLong(1).takeUnless { result.wasNull() } }
-        }
+        val earliestRevision = JooqConfiguration.dsl(connection)
+            .select(DSL.min(DSL.field("revision", Long::class.java)))
+            .from(VEHICLE_CATALOG_CHANGES)
+            .fetchOne(0, Long::class.java)
         if (afterRevision > 0 && earliestRevision != null && afterRawRevision < earliestRevision - 1) {
             return@repeatableRead VehicleCatalogChangePage(targetRevision, afterRevision, afterId, false, true, emptyList())
         }
-        val changes = connection.prepareStatement(
-            """
-            SELECT revision, entity_id, operation
-            FROM vehicle_catalog_changes
-            WHERE (revision > ? OR (revision = ? AND entity_id > ?)) AND revision <= ?
-            ORDER BY revision, entity_id
-            LIMIT ?
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, afterRawRevision)
-            statement.setLong(2, afterRawRevision)
-            statement.setLong(3, afterId.coerceAtLeast(0))
-            statement.setLong(4, targetRawRevision)
-            statement.setInt(5, limit + 1)
-            statement.executeQuery().use { result ->
-                buildList {
-                    while (result.next()) add(Triple(result.getLong(1), result.getLong(2), result.getString(3)))
-                }
-            }
-        }
+        val changes = JooqConfiguration.dsl(connection)
+            .select(
+                DSL.field("revision", Long::class.java),
+                DSL.field("entity_id", Long::class.java),
+                DSL.field("operation", String::class.java),
+            )
+            .from(VEHICLE_CATALOG_CHANGES)
+            .where(
+                DSL.field("revision", Long::class.java).gt(afterRawRevision)
+                    .or(
+                        DSL.field("revision", Long::class.java).eq(afterRawRevision)
+                            .and(DSL.field("entity_id", Long::class.java).gt(afterId.coerceAtLeast(0))),
+                    ),
+            )
+            .and(DSL.field("revision", Long::class.java).le(targetRawRevision))
+            .orderBy(DSL.field("revision"), DSL.field("entity_id"))
+            .limit(limit + 1)
+            .fetch()
+            .map { Triple(it.value1()!!, it.value2()!!, it.value3()!!) }
         val page = changes.take(limit)
         if (connection.hasVehicleConflictAfter(targetRawRevision)) {
             throw VehicleCatalogVersionConflictException()
         }
         val items = page.map { (revision, entityId, operation) ->
-            val record = if (operation == "UPSERT") connection.findCatalogDetail(entityId, accessScope) else null
+            val record = if (operation == "UPSERT") findCatalogDetail(entityId, accessScope) else null
             VehicleCatalogChangeItem(
                 revision = revision * 4L + expectedBits,
                 entityId = entityId,
@@ -261,39 +214,24 @@ internal class VehicleQueryService(
         )
     }
 
-    private fun Connection.hasVehicleConflictAfter(targetRevision: Long): Boolean {
-        return prepareStatement(
-            """
-            SELECT 1
-            FROM vehicle_catalog_changes c
-            WHERE c.revision > ?
-              AND c.entity_created_revision <= ?
-            LIMIT 1
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, targetRevision)
-            statement.setLong(2, targetRevision)
-            statement.executeQuery().use(ResultSet::next)
-        }
-    }
+    private fun Connection.hasVehicleConflictAfter(targetRevision: Long): Boolean =
+        JooqConfiguration.dsl(this)
+            .selectOne()
+            .from(VEHICLE_CATALOG_CHANGES.`as`("c"))
+            .where(DSL.field("c.revision", Long::class.java).gt(targetRevision))
+            .and(DSL.field("c.entity_created_revision", Long::class.java).le(targetRevision))
+            .limit(1)
+            .fetchOne() != null
 
-    private fun <T> repeatableRead(block: (Connection) -> T): T = dataSource.connection.use { connection ->
-        connection.autoCommit = false
-        connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
-        try {
-            block(connection).also { connection.commit() }
-        } catch (throwable: Throwable) {
-            runCatching { connection.rollback() }
-            throw throwable
-        }
-    }
+    private fun <T> repeatableRead(block: (Connection) -> T): T = JooqConfiguration.repeatableRead(dataSource, block)
 
     private fun catalogRevision(): Long = dataSource.connection.use(::catalogRevision)
 
     private fun catalogRevision(connection: Connection): Long =
-        connection.prepareStatement("SELECT revision FROM vehicle_catalog_state WHERE id = 1").use { statement ->
-            statement.executeQuery().use { result -> result.next(); result.getLong(1) }
-        }
+        JooqConfiguration.dsl(connection).select(DSL.field("revision", Long::class.java))
+            .from(VEHICLE_CATALOG_STATE)
+            .where(DSL.field("id").eq(1))
+            .fetchOne(0, Long::class.java) ?: error("车辆目录状态尚未初始化")
 
     private fun catalogVersion(revision: Long, accessScope: VehicleAccessScope): Long = revision * 4L + accessScope.versionBits
 
@@ -305,145 +243,280 @@ internal class VehicleQueryService(
         return normalizedKeyword
     }
 
-    private fun ResultSet.toSearchCandidate(accessScope: VehicleAccessScope): VehicleSearchCandidate {
-        val category = VehicleCategory.valueOf(getString("category"))
+    private fun org.jooq.Record.toSearchCandidate(accessScope: VehicleAccessScope): VehicleSearchCandidate {
+        val category = VehicleCategory.valueOf(get("category", String::class.java)!!)
         val detailAccessible = canViewVehicleDetail(category, accessScope)
         return VehicleSearchCandidate(
-            id = getLong("id"),
-            plateNumber = getString("plate_number"),
+            id = get("id", Long::class.java)!!,
+            plateNumber = get("plate_number", String::class.java)!!,
             category = category,
-            organizationName = getString("organization_name").takeIf { detailAccessible },
-            plateColor = getString("plate_color").takeIf { detailAccessible },
-            status = getString("status"),
+            organizationName = get("organization_name", String::class.java).takeIf { detailAccessible },
+            plateColor = get("plate_color", String::class.java).takeIf { detailAccessible },
+            status = get("status", String::class.java)!!,
             detailAccessible = detailAccessible,
         )
     }
 
-    private fun Connection.findCatalogDetail(vehicleId: Long, accessScope: VehicleAccessScope): VehicleDetail? =
-        prepareStatement(SELECT_CATALOG_VEHICLE_DETAIL).use { statement ->
-            statement.setLong(1, vehicleId)
-            statement.setBoolean(2, accessScope.otherLongTermAccessEnabled)
-            statement.executeQuery().use { result ->
-                if (result.next()) result.toVehicleDetail().visibleInCatalogFor(accessScope) else null
-            }
-        }
+    private fun findCatalogDetail(vehicleId: Long, accessScope: VehicleAccessScope): VehicleDetail? =
+        catalogDetailQuery(vehicleId, accessScope).fetchOne()?.toVehicleDetail()?.visibleInCatalogFor(accessScope)
 
-    private fun ResultSet.toVehicleDetail(): VehicleDetail {
-        val category = VehicleCategory.valueOf(getString("category"))
+    private fun org.jooq.Record.toVehicleDetail(): VehicleDetail {
+        val category = VehicleCategory.valueOf(get("category", String::class.java)!!)
         return VehicleDetail(
-            id = getLong("id"),
-            plateNumber = getString("plate_number"),
-            normalizedPlate = getString("normalized_plate"),
+            id = get("id", Long::class.java)!!,
+            plateNumber = get("plate_number", String::class.java)!!,
+            normalizedPlate = get("normalized_plate", String::class.java)!!,
             category = category,
-            vehicleType = getString("vehicle_type"),
-            status = getString("status"),
-            attributes = Json.parseToJsonElement(getString("attributes")).jsonObject,
-            residentProfile = if (getObject("resident_profile_id") == null) null else ResidentVehicleProfile(
-                ownerName = getString("owner_name"),
-                identityCardNumber = getString("identity_card_number"),
-                contactPhone = getString("contact_phone"),
-                remarks = getString("resident_remarks"),
+            vehicleType = get("vehicle_type", String::class.java),
+            status = get("status", String::class.java)!!,
+            attributes = Json.parseToJsonElement(get("attributes", String::class.java)!!).jsonObject,
+            residentProfile = if (get("resident_profile_id", Long::class.java) == null) null else ResidentVehicleProfile(
+                ownerName = get("owner_name", String::class.java),
+                identityCardNumber = get("identity_card_number", String::class.java),
+                contactPhone = get("contact_phone", String::class.java),
+                remarks = get("resident_remarks", String::class.java),
             ),
-            longTermProfile = if (getObject("long_term_profile_id") == null) null else LongTermVehicleProfile(
-                organizationName = getString("organization_name"),
-                passHolder = getString("pass_holder"),
-                passageDetails = getString("passage_details"),
-                remarks = getString("long_term_remarks"),
+            longTermProfile = if (get("long_term_profile_id", Long::class.java) == null) null else LongTermVehicleProfile(
+                organizationName = get("organization_name", String::class.java),
+                passHolder = get("pass_holder", String::class.java),
+                passageDetails = get("passage_details", String::class.java),
+                remarks = get("long_term_remarks", String::class.java),
             ),
         )
     }
 
-    private companion object {
-        const val SEARCH_VEHICLES = """
-            WITH candidates AS (
-                SELECT id,
-                       CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END AS status_rank,
-                       CASE WHEN category = ? THEN 0 ELSE 1 END AS category_rank,
-                       CASE
-                           WHEN normalized_plate = ? THEN 0
-                           WHEN normalized_plate LIKE ? THEN 1
-                           ELSE 2
-                       END AS match_rank,
-                       LENGTH(normalized_plate) AS plate_length,
-                       normalized_plate
-                FROM vehicles
-                WHERE (normalized_plate = ? OR searchable_text LIKE ?)
-                  AND status <> 'DELETED'
-                  AND (? OR category <> 'OTHER_LONG_TERM' OR status IN ('BLACKLISTED', 'STRICT_CHECK'))
-                ORDER BY
-                    status_rank, category_rank, match_rank, plate_length, normalized_plate, id
-                LIMIT ?
+
+    private fun searchVehicles(
+        normalizedKeyword: String,
+        accessScope: VehicleAccessScope,
+        limit: Int,
+    ): List<org.jooq.Record> {
+        val dsl = JooqConfiguration.dsl(dataSource)
+        val statusRank = DSL.field(
+            "CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END",
+            Int::class.java,
+        )
+        val categoryRank = DSL.field(
+            "CASE WHEN category = ? THEN 0 ELSE 1 END",
+            Int::class.java,
+            VehicleCategory.RESIDENT.name,
+        )
+        val matchRank = DSL.field(
+            "CASE WHEN normalized_plate = ? THEN 0 WHEN normalized_plate LIKE ? THEN 1 ELSE 2 END",
+            Int::class.java,
+            normalizedKeyword,
+            "$normalizedKeyword%",
+        )
+        val plateLength = DSL.field("LENGTH(normalized_plate)", Int::class.java)
+        val keywordCondition = DSL.field("normalized_plate", String::class.java).eq(normalizedKeyword)
+            .or(DSL.field("searchable_text", String::class.java).like("%$normalizedKeyword%"))
+        val statusCondition = DSL.field("status", String::class.java).ne(DELETED)
+        val visibilityCondition = if (accessScope.otherLongTermAccessEnabled) DSL.trueCondition()
+        else DSL.field("category", String::class.java).ne(OTHER_LONG_TERM)
+            .or(DSL.field("status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK"))
+        val condition = keywordCondition.and(statusCondition).and(visibilityCondition)
+        val candidates = dsl.select(
+                DSL.field("id", Long::class.java).`as`("id"),
+                statusRank.`as`("status_rank"),
+                categoryRank.`as`("category_rank"),
+                matchRank.`as`("match_rank"),
+                plateLength.`as`("plate_length"),
+                DSL.field("normalized_plate", String::class.java).`as`("normalized_plate"),
             )
-            SELECT v.id, v.plate_number, v.category, v.status, v.attributes ->> 'plateColor' AS plate_color, lp.organization_name
-            FROM candidates c
-            JOIN vehicles v ON v.id = c.id
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            ORDER BY
-                c.status_rank, c.category_rank, c.match_rank, c.plate_length, c.normalized_plate, v.id
-        """
+            .from(VEHICLES)
+            .where(condition)
+            .orderBy(
+                DSL.field("status_rank"), DSL.field("category_rank"), DSL.field("match_rank"),
+                DSL.field("plate_length"), DSL.field("normalized_plate"), DSL.field("id"),
+            )
+            .limit(limit)
+            .asTable("c", "id", "status_rank", "category_rank", "match_rank", "plate_length", "normalized_plate")
+        return dsl.select(
+                DSL.field("v.id", Long::class.java).`as`("id"),
+                DSL.field("v.plate_number", String::class.java).`as`("plate_number"),
+                DSL.field("v.category", String::class.java).`as`("category"),
+                DSL.field("v.status", String::class.java).`as`("status"),
+                DSL.field("v.attributes ->> 'plateColor'", String::class.java).`as`("plate_color"),
+                DSL.field("lp.organization_name", String::class.java).`as`("organization_name"),
+            )
+            .from(candidates)
+            .join(VEHICLES.`as`("v")).on(DSL.field("v.id", Long::class.java).eq(DSL.field("c.id", Long::class.java)))
+            .leftJoin(LONG_TERM_PROFILES.`as`("lp"))
+            .on(DSL.field("lp.vehicle_id", Long::class.java).eq(DSL.field("v.id", Long::class.java)))
+            .orderBy(
+                DSL.field("c.status_rank"), DSL.field("c.category_rank"), DSL.field("c.match_rank"),
+                DSL.field("c.plate_length"), DSL.field("c.normalized_plate"), DSL.field("v.id"),
+            )
+            .fetch()
+    }
 
-        const val SEARCH_EXACT_PLATE = """
-            SELECT v.id, v.plate_number, v.category, v.status, v.attributes ->> 'plateColor' AS plate_color, lp.organization_name
-            FROM vehicles v
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.normalized_plate = ?
-              AND v.status <> 'DELETED'
-              AND (? OR v.category <> 'OTHER_LONG_TERM' OR v.status IN ('BLACKLISTED', 'STRICT_CHECK'))
-            ORDER BY
-                CASE WHEN v.status = 'ACTIVE' THEN 0 ELSE 1 END,
-                CASE WHEN v.category = ? THEN 0 ELSE 1 END,
-                v.id
-            LIMIT ?
-        """
+    private fun searchExactPlate(
+        normalizedPlate: String,
+        accessScope: VehicleAccessScope,
+        limit: Int,
+    ): List<org.jooq.Record> {
+        val dsl = JooqConfiguration.dsl(dataSource)
+        val statusRank = DSL.field("CASE WHEN v.status = 'ACTIVE' THEN 0 ELSE 1 END", Int::class.java)
+        val categoryRank = DSL.field(
+            "CASE WHEN v.category = ? THEN 0 ELSE 1 END",
+            Int::class.java,
+            VehicleCategory.RESIDENT.name,
+        )
+        return dsl.select(
+                DSL.field("v.id", Long::class.java).`as`("id"),
+                DSL.field("v.plate_number", String::class.java).`as`("plate_number"),
+                DSL.field("v.category", String::class.java).`as`("category"),
+                DSL.field("v.status", String::class.java).`as`("status"),
+                DSL.field("v.attributes ->> 'plateColor'", String::class.java).`as`("plate_color"),
+                DSL.field("lp.organization_name", String::class.java).`as`("organization_name"),
+            )
+            .from(VEHICLES.`as`("v"))
+            .leftJoin(LONG_TERM_PROFILES.`as`("lp"))
+            .on(DSL.field("lp.vehicle_id", Long::class.java).eq(DSL.field("v.id", Long::class.java)))
+            .where(DSL.field("v.normalized_plate", String::class.java).eq(normalizedPlate))
+            .and(DSL.field("v.status", String::class.java).ne(DELETED))
+            .and(
+                if (accessScope.otherLongTermAccessEnabled) DSL.trueCondition()
+                else DSL.field("v.category", String::class.java).ne(OTHER_LONG_TERM)
+                    .or(DSL.field("v.status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK")),
+            )
+            .orderBy(statusRank, categoryRank, DSL.field("v.id"))
+            .limit(limit)
+            .fetch()
+    }
 
-        const val CATALOG_VEHICLES = """
-            SELECT v.id, v.plate_number, v.category, v.status, v.attributes ->> 'plateColor' AS plate_color, lp.organization_name
-            FROM vehicles v
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.status <> 'DELETED'
-              AND (? OR v.category <> 'OTHER_LONG_TERM' OR v.status IN ('BLACKLISTED', 'STRICT_CHECK'))
-            ORDER BY CASE WHEN v.status = 'ACTIVE' THEN 0 ELSE 1 END, v.normalized_plate, v.id LIMIT ? OFFSET ?
-        """
-        const val SELECT_VEHICLE_DETAIL = """
-            SELECT v.id, v.plate_number, v.normalized_plate, v.category, v.vehicle_type, v.status, v.attributes::text,
-                   rp.id AS resident_profile_id, rp.owner_name, rp.identity_card_number, rp.contact_phone,
-                   rp.remarks AS resident_remarks,
-                   lp.id AS long_term_profile_id, lp.organization_name, lp.pass_holder, lp.passage_details,
-                   lp.remarks AS long_term_remarks
-            FROM vehicles v
-            LEFT JOIN resident_profiles rp ON rp.vehicle_id = v.id
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.id = ? AND v.status <> 'DELETED' AND (? OR v.category <> 'OTHER_LONG_TERM')
-        """
+    private fun catalogVehicles(
+        accessScope: VehicleAccessScope,
+        limit: Int,
+        offset: Int,
+    ): List<org.jooq.Record> {
+        val dsl = JooqConfiguration.dsl(dataSource)
+        return dsl.select(
+                DSL.field("v.id", Long::class.java).`as`("id"),
+                DSL.field("v.plate_number", String::class.java).`as`("plate_number"),
+                DSL.field("v.category", String::class.java).`as`("category"),
+                DSL.field("v.status", String::class.java).`as`("status"),
+                DSL.field("v.attributes ->> 'plateColor'", String::class.java).`as`("plate_color"),
+                DSL.field("lp.organization_name", String::class.java).`as`("organization_name"),
+            )
+            .from(VEHICLES.`as`("v"))
+            .leftJoin(LONG_TERM_PROFILES.`as`("lp"))
+            .on(DSL.field("lp.vehicle_id", Long::class.java).eq(DSL.field("v.id", Long::class.java)))
+            .where(DSL.field("v.status", String::class.java).ne(DELETED))
+            .and(
+                if (accessScope.otherLongTermAccessEnabled) DSL.trueCondition()
+                else DSL.field("v.category", String::class.java).ne(OTHER_LONG_TERM)
+                    .or(DSL.field("v.status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK")),
+            )
+            .orderBy(
+                DSL.field("CASE WHEN v.status = 'ACTIVE' THEN 0 ELSE 1 END", Int::class.java),
+                DSL.field("v.normalized_plate"),
+                DSL.field("v.id"),
+            )
+            .limit(limit)
+            .offset(offset)
+            .fetch()
+    }
 
-        const val SELECT_CATALOG_VEHICLE_DETAIL = """
-            SELECT v.id, v.plate_number, v.normalized_plate, v.category, v.vehicle_type, v.status, v.attributes::text,
-                   rp.id AS resident_profile_id, rp.owner_name, rp.identity_card_number, rp.contact_phone,
-                   rp.remarks AS resident_remarks,
-                   lp.id AS long_term_profile_id, lp.organization_name, lp.pass_holder, lp.passage_details,
-                   lp.remarks AS long_term_remarks
-            FROM vehicles v
-            LEFT JOIN resident_profiles rp ON rp.vehicle_id = v.id
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.id = ? AND v.status <> 'DELETED'
-              AND (? OR v.category <> 'OTHER_LONG_TERM' OR v.status IN ('BLACKLISTED', 'STRICT_CHECK'))
-        """
+    private fun vehicleDetailQuery(vehicleId: Long, accessScope: VehicleAccessScope): org.jooq.SelectQuery<org.jooq.Record> =
+        vehicleDetailSelect(
+            condition = vehicleVisibilityCondition(accessScope, includeBlacklisted = false)
+                .and(DSL.field("v.id", Long::class.java).eq(vehicleId))
+                .and(DSL.field("v.status", String::class.java).ne(DELETED)),
+            ordered = false,
+            dsl = JooqConfiguration.dsl(dataSource),
+        )
 
-        const val SELECT_FULL_CATALOG_PAGE = """
-            SELECT v.id, v.plate_number, v.normalized_plate, v.category, v.vehicle_type, v.status, v.attributes::text,
-                   rp.id AS resident_profile_id, rp.owner_name, rp.identity_card_number, rp.contact_phone,
-                   rp.remarks AS resident_remarks,
-                   lp.id AS long_term_profile_id, lp.organization_name, lp.pass_holder, lp.passage_details,
-                   lp.remarks AS long_term_remarks
-            FROM vehicles v
-            LEFT JOIN resident_profiles rp ON rp.vehicle_id = v.id
-            LEFT JOIN long_term_profiles lp ON lp.vehicle_id = v.id
-            WHERE v.status <> 'DELETED'
-              AND (? OR v.category <> 'OTHER_LONG_TERM' OR v.status IN ('BLACKLISTED', 'STRICT_CHECK'))
-              AND v.created_catalog_revision <= ? AND v.catalog_revision <= ?
-            ORDER BY CASE WHEN v.status = 'ACTIVE' THEN 0 ELSE 1 END, v.normalized_plate, v.id
-            LIMIT ? OFFSET ?
-        """
+    private fun catalogDetailQuery(vehicleId: Long, accessScope: VehicleAccessScope): org.jooq.SelectQuery<org.jooq.Record> {
+        return vehicleDetailSelect(
+            condition = vehicleVisibilityCondition(accessScope, includeBlacklisted = true)
+                .and(DSL.field("v.id", Long::class.java).eq(vehicleId))
+                .and(DSL.field("v.status", String::class.java).ne(DELETED)),
+            ordered = false,
+            dsl = JooqConfiguration.dsl(dataSource),
+        )
+    }
+    private fun fullCatalogPage(
+        connection: Connection,
+        accessScope: VehicleAccessScope,
+        targetRawRevision: Long,
+        limit: Int,
+        offset: Int,
+    ): List<org.jooq.Record> = vehicleDetailSelect(
+        condition = vehicleVisibilityCondition(accessScope, includeBlacklisted = true)
+            .and(DSL.field("v.status", String::class.java).ne(DELETED))
+            .and(DSL.field("v.created_catalog_revision", Long::class.java).le(targetRawRevision))
+            .and(DSL.field("v.catalog_revision", Long::class.java).le(targetRawRevision)),
+        ordered = true,
+        dsl = JooqConfiguration.dsl(connection),
+        limit = limit,
+        offset = offset,
+    ).fetch()
+
+    private fun vehicleVisibilityCondition(accessScope: VehicleAccessScope, includeBlacklisted: Boolean): org.jooq.Condition =
+        if (accessScope.otherLongTermAccessEnabled) DSL.trueCondition()
+        else if (includeBlacklisted) {
+            DSL.field("v.category", String::class.java).ne(OTHER_LONG_TERM)
+                .or(DSL.field("v.status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK"))
+        } else {
+            DSL.field("v.category", String::class.java).ne(OTHER_LONG_TERM)
+        }
+
+    private fun vehicleDetailSelect(
+        condition: org.jooq.Condition,
+        ordered: Boolean,
+        dsl: org.jooq.DSLContext,
+        limit: Int? = null,
+        offset: Int? = null,
+    ): org.jooq.SelectQuery<org.jooq.Record> {
+        val query = dsl.selectQuery()
+        query.addSelect(
+            DSL.field("v.id", Long::class.java).`as`("id"),
+            DSL.field("v.plate_number", String::class.java).`as`("plate_number"),
+            DSL.field("v.normalized_plate", String::class.java).`as`("normalized_plate"),
+            DSL.field("v.category", String::class.java).`as`("category"),
+            DSL.field("v.vehicle_type", String::class.java).`as`("vehicle_type"),
+            DSL.field("v.status", String::class.java).`as`("status"),
+            DSL.field("v.attributes::text", String::class.java).`as`("attributes"),
+            DSL.field("rp.id", Long::class.java).`as`("resident_profile_id"),
+            DSL.field("rp.owner_name", String::class.java).`as`("owner_name"),
+            DSL.field("rp.identity_card_number", String::class.java).`as`("identity_card_number"),
+            DSL.field("rp.contact_phone", String::class.java).`as`("contact_phone"),
+            DSL.field("rp.remarks", String::class.java).`as`("resident_remarks"),
+            DSL.field("lp.id", Long::class.java).`as`("long_term_profile_id"),
+            DSL.field("lp.organization_name", String::class.java).`as`("organization_name"),
+            DSL.field("lp.pass_holder", String::class.java).`as`("pass_holder"),
+            DSL.field("lp.passage_details", String::class.java).`as`("passage_details"),
+            DSL.field("lp.remarks", String::class.java).`as`("long_term_remarks"),
+        )
+        query.addFrom(VEHICLES.`as`("v"))
+        query.addJoin(
+            RESIDENT_PROFILES.`as`("rp"),
+            org.jooq.JoinType.LEFT_OUTER_JOIN,
+            DSL.field("rp.vehicle_id", Long::class.java).eq(DSL.field("v.id", Long::class.java)),
+        )
+        query.addJoin(
+            LONG_TERM_PROFILES.`as`("lp"),
+            org.jooq.JoinType.LEFT_OUTER_JOIN,
+            DSL.field("lp.vehicle_id", Long::class.java).eq(DSL.field("v.id", Long::class.java)),
+        )
+        query.addConditions(condition)
+        if (ordered) {
+            query.addOrderBy(
+                DSL.field("CASE WHEN v.status = 'ACTIVE' THEN 0 ELSE 1 END", Int::class.java),
+                DSL.field("v.normalized_plate"),
+                DSL.field("v.id"),
+            )
+        }
+        if (limit != null) query.addLimit(limit)
+        if (offset != null) query.addOffset(offset)
+        return query
+    }
+
+    private companion object {
+        const val OTHER_LONG_TERM = "OTHER_LONG_TERM"
+        const val DELETED = "DELETED"
+        const val ACTIVE = "ACTIVE"
     }
 }
 

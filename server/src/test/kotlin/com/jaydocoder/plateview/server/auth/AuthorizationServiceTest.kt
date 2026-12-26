@@ -38,3 +38,31 @@ class AuthorizationServiceTest {
         assertFalse(AuthorizationService.decide(7, PermissionCode.SCHEDULE_READ, true, true, true, PermissionEffect.DENY).allowed)
     }
 }
+
+    @Test
+    fun `effective permissions resolves role allow and deny deterministically`() {
+        val permissions = AuthorizationService.effectivePermissions(
+            userId = 7,
+            active = true,
+            roleGrants = setOf(PermissionCode.ADMIN_DASHBOARD_READ, PermissionCode.SCHEDULE_READ),
+            overrides = mapOf(
+                PermissionCode.ADMIN_DASHBOARD_READ to PermissionEffect.DENY,
+                PermissionCode.WORKORDER_READ to PermissionEffect.ALLOW,
+            ),
+        )
+        assertEquals(
+            setOf(PermissionCode.SCHEDULE_READ, PermissionCode.WORKORDER_READ),
+            permissions,
+        )
+    }
+
+    @Test
+    fun `effective permissions is empty for disabled user`() {
+        val permissions = AuthorizationService.effectivePermissions(
+            userId = 7,
+            active = false,
+            roleGrants = PermissionCode.entries.toSet(),
+            overrides = emptyMap(),
+        )
+        assertTrue(permissions.isEmpty())
+    }

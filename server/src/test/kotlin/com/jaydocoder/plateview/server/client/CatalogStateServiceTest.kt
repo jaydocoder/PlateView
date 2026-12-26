@@ -79,3 +79,19 @@ class CatalogStateServiceTest {
         assertEquals(7, response.rebuildGeneration)
     }
 }
+
+    @Test
+    fun `catalog visibility derives permissions from effective permission set`() {
+        val visibility = CatalogVisibility.fromPermissions(
+            permissions = setOf(
+                com.jaydocoder.plateview.server.auth.PermissionCode.VEHICLE_LONG_TERM_READ,
+                com.jaydocoder.plateview.server.auth.PermissionCode.WORKORDER_READ,
+            ),
+            policyRevision = 7,
+            vehicleAllowedByPolicy = true,
+            workOrderAllowedByPolicy = true,
+            messageAllowedByPolicy = true,
+        )
+        assertEquals(2L, visibility.vehicleBits)
+        assertEquals(true, visibility.wechatAccessEnabled)
+    }

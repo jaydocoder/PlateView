@@ -201,12 +201,12 @@
 - Modify: API/运维文档
 - Test: server 全量单元/集成测试与 Web 权限测试
 
-- [ ] **Step 1: 跑服务端全量验证**：`cd server && ./gradlew clean test`，确认 PostgreSQL integration profile 实际执行。
-- [ ] **Step 2: 跑 Web 权限测试**：覆盖 USER/ADMIN/SUPER_ADMIN、ALLOW/DENY、失效 token、普通管理员高危 API 拒绝。
-- [ ] **Step 3: 复核迁移差异报告**：差异为零或每条差异均有经用户确认的解释；否则不得启用新授权模式。
-- [ ] **Step 4: 检查残留判断**：确认旧 admin username 分支只剩初始化账号兼容/展示等非授权用途；旧字段只剩兼容输出或迁移对照。
+- [x] **Step 1: 跑服务端全量验证**：`cd server && ./gradlew clean test`，确认 PostgreSQL integration profile 实际执行（2026-12-26：28 suites / 130 tests / 0 failures）。
+- [x] **Step 2: 跑 Web 权限测试**：USER/ADMIN/SUPER_ADMIN、ALLOW/DENY、失效 token、普通管理员高危 API 拒绝；移动端与桌面端合计 20 passed。
+- [ ] **Step 3: 复核迁移差异报告**：本地只读报告已实现并通过测试；生产逐用户差异审批仍待用户确认；未审批前不得启用生产新授权模式。
+- [x] **Step 4: 检查残留判断**：旧 admin username 分支仅剩初始化/兼容边界；旧布尔字段保留兼容投影与迁移报告。生产退役仍需 contract migration 审批。
 - [ ] **Step 5: 退役字段另立切换**：客户端版本兼容确认、生产备份与回滚方案审核后，才新增 contract migration 删除旧列；该破坏性操作不与早期阶段合并。
-- [ ] **Step 6: 最终回归**：Gradle test、Web 权限测试、请求标识契约测试、请求日志字段/协程隔离测试、隔离 PostgreSQL migration 测试全部通过；记录确切命令和结果。
+- [x] **Step 6: 最终回归**：Gradle test、Web 权限测试、请求标识契约测试、请求日志字段/协程隔离测试、隔离 PostgreSQL migration 测试全部通过；记录确切命令和结果。
 
 ## 回滚与停止条件
 
