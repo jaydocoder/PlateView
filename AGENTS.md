@@ -15,3 +15,10 @@ ALL_PROXY=socks5://127.0.0.1:7890 \
 ```
 
 - 通过该方式完成镜像构建后，使用 `docker compose --env-file .env up -d --no-build` 启动服务，避免 Compose 再次触发未注入代理的构建。
+
+# 发布纪律（用户明确要求）
+
+- 改代码只在**本地**进行；本地测试全部通过后，才允许提交并推送 GitHub，由 CI 自动部署到生产。
+- **不允许**为了验证或修 bug 频繁直接连生产服务器改代码、改配置或改数据库。
+- 连接到生产服务器（如 `ssh qiniuyun`）只用于**只读排查**，或用户**明确要求**的一次性运维操作（例如本次授权的 RBAC 数据写入）；不得作为常规改动流程。
+- 本地验证顺序：`cd server && ./gradlew clean test --console=plain` → `git diff --check` → 提交 → `git push origin main`（触发 CI 部署）→ 验证生产。
