@@ -1694,8 +1694,10 @@ internal class WorkOrderService(private val dataSource: DataSource) {
             .and(DSL.field("UPPER(COALESCE(file_name, '')) LIKE ?", Boolean::class.java, contains).isTrue())
             .groupBy(DSL.field("linked_message_id"))
             .asTable("am")
+        // 整段必须自带外层括号：它与可见性条件用 AND 连接，而 AND 优先级高于 OR，
+        // 少了括号会让后面的 OR 分支绕过 messageVisibleCondition（已实测多返回 332 条消息）。
         val containsMatch = DSL.field(
-            "m.normalized_content LIKE {0} OR UPPER(COALESCE(m.sender_display, '')) LIKE {0} OR UPPER(COALESCE(m.sender_group_nickname, '')) LIKE {0} OR UPPER(COALESCE(ps.display_alias, '')) LIKE {0} OR UPPER(s.display_name) LIKE {0} OR am.linked_message_id IS NOT NULL",
+            "(m.normalized_content LIKE {0} OR UPPER(COALESCE(m.sender_display, '')) LIKE {0} OR UPPER(COALESCE(m.sender_group_nickname, '')) LIKE {0} OR UPPER(COALESCE(ps.display_alias, '')) LIKE {0} OR UPPER(s.display_name) LIKE {0} OR am.linked_message_id IS NOT NULL)",
             Boolean::class.java,
             contains.uppercase(),
         ).isTrue()

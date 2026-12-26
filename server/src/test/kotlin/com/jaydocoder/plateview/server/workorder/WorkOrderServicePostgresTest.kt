@@ -202,4 +202,39 @@ class WorkOrderServicePostgresTest {
         assertTrue(stats.pending >= 0)
         assertEquals(stats.total, stats.completed + stats.pending)
     }
+
+    @Test
+    fun `消息搜索的 OR 匹配条件不能绕过可见性过滤`() {
+        // 回归：WHERE 里「可见性 AND 匹配」与匹配条件里的 OR 混用时，AND 优先级高于 OR。
+        // 若匹配条件没有外层括号，后面几个 OR 分支会绕过 messageVisibleCondition。
+        val sourceKey = "44367002464@chatroom"
+        val sentAt = Instant.parse("2026-08-15T02:00:00Z")
+        val structured = WorkOrderIncomingMessage(
+            localMessageId = "vis-msg-1",
+            senderUsername = "vis-sender",
+            senderDisplay = "可见性测试发送者",
+            senderGroupNickname = "可见性测试群",
+            rawContent = "【单号】0915999\n【车号】新H88888\n【时间】2026年9月15日\n【人数】2",
+            sentAt = sentAt,
+            contentFingerprint = "e".repeat(64),
+        )
+        service.ingest(
+            WorkOrderMessageBatch(
+                batchId = null, syncRunId = null, sourceKey = sourceKey, sourceName = "票务中心工作群",
+                fromTimestamp = 0, fromLocalMessageId = "",
+                toTimestamp = sentAt.epochSecond, toLocalMessageId = "vis-msg-1",
+                messageCount = 1, batchSha256 = null, messages = listOf(structured),
+            ),
+        )
+        // 结构化消息（ATTACHMENT_WORK_ORDER）不属于消息搜索可见范围。
+        // 若按发送者显示名搜索能命中它，说明可见性条件被 OR 分支绕过。
+        assertTrue(
+            service.searchMessages("可见性测试发送者", 0, 10).records.isEmpty(),
+            "结构化消息不应因发送者字段命中而出现在消息搜索结果里",
+        )
+        assertTrue(
+            service.searchMessages("可见性测试群", 0, 10).records.isEmpty(),
+            "结构化消息不应因群昵称命中而出现在消息搜索结果里",
+        )
+    }
 }
