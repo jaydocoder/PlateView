@@ -214,6 +214,30 @@ internal fun Application.configureErrorHandling() {
                 ),
             )
         }
+
+        // 未匹配路由（404）与不支持的方法（405）由 Ktor 默认返回空响应体，
+        // 客户端拿不到 requestId，无法报障定位。这里统一补成和业务错误一致的 JSON 响应。
+        status(HttpStatusCode.NotFound) { call, status ->
+            call.respondApiError(
+                status = status,
+                message = ApiErrorResponse(
+                    code = "NOT_FOUND",
+                    message = "接口不存在",
+                    requestId = call.requestContext().requestId,
+                ),
+            )
+        }
+
+        status(HttpStatusCode.MethodNotAllowed) { call, status ->
+            call.respondApiError(
+                status = status,
+                message = ApiErrorResponse(
+                    code = "METHOD_NOT_ALLOWED",
+                    message = "请求方法不被允许",
+                    requestId = call.requestContext().requestId,
+                ),
+            )
+        }
     }
 }
 
