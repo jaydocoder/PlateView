@@ -43,10 +43,11 @@ class LoginViewModel @Inject constructor(
             }
             .onFailure { throwable ->
                 throwable.rethrowIfCancellation()
-                val message = if (throwable is retrofit2.HttpException && throwable.code() == 401) {
-                    "账号或密码不正确"
+                val error = AppErrorMapper.map("登录", throwable)
+                val message = if (error.httpStatus == 401) {
+                    error.copy(message = "账号或密码不正确").displayText()
                 } else {
-                    AppErrorMapper.map("登录", throwable).also(AppErrorTelemetry::report).displayText()
+                    error.also(AppErrorTelemetry::report).displayText()
                 }
                 _uiState.update { it.copy(isLoading = false, message = message) }
             }

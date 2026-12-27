@@ -368,11 +368,15 @@ internal class ClientPolicyService(private val dataSource: DataSource) {
         return adminPolicy(actorId)
     }
 
-    fun requestCacheReset(actorId: Long, userId: Long): CacheResetStatusResponse = dataSource.connection.use { connection ->
+    fun requestCacheReset(actorId: Long, userId: Long): CacheResetStatusResponse = JooqConfiguration.transaction(dataSource) { connection ->
         if (!authorization.hasPermission(actorId, PermissionCode.CLIENT_POLICY_MANAGE)) throw com.jaydocoder.plateview.server.auth.AuthorizationDeniedException(actorId, PermissionCode.CLIENT_POLICY_MANAGE)
-        val revision = JooqConfiguration.dsl(connection).select(
-            DSL.field("cache_reset_revision", Long::class.java),
-        ).from(USERS).where(DSL.field("id").eq(userId)).fetchOne(0, Long::class.java)
+        val resetRevision = DSL.field("cache_reset_revision", Long::class.java)
+        val revision = JooqConfiguration.dsl(connection).update(USERS)
+            .set(resetRevision, resetRevision.plus(1))
+            .set(DSL.field("cache_reset_requested_at", java.sql.Timestamp::class.java), DSL.currentTimestamp())
+            .set(DSL.field("cache_reset_requested_by", Long::class.java), actorId)
+            .where(DSL.field("id", Long::class.java).eq(userId))
+            .returningResult(resetRevision).fetchOne()?.value1()
             ?: throw IllegalArgumentException("用户不存在")
         connection.writeAudit(actorId, "CLIENT_CACHE_RESET_REQUEST", "USER", userId)
         connection.cacheResetStatus(userId, revision)

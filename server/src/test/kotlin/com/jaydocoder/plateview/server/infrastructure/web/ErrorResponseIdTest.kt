@@ -3,6 +3,11 @@ package com.jaydocoder.plateview.server.infrastructure.web
 import com.jaydocoder.plateview.server.auth.PostgresTestDatabase
 import com.jaydocoder.plateview.server.module
 import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.request.bearerAuth
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
@@ -31,6 +36,7 @@ class ErrorResponseIdTest {
                 "database.migrateOnStart" to "false",
                 "auth.jwtSecret" to "test-secret-key-for-error-id-check-0123456789",
                 "auth.initialAdminPassword" to "initial-admin-password",
+                "auth.initialAdminUsername" to "rbac-owner",
                 "auth.accessTokenMinutes" to "60",
                 "auth.refreshTokenDays" to "30",
                 "auth.webCookieSecure" to "false",
@@ -38,6 +44,19 @@ class ErrorResponseIdTest {
         }
         application { module() }
         block(client)
+    }
+
+    @Test
+    fun `自选用户名的初始超级管理员登录返回真实角色并可读取账号`() = testApp { client ->
+        val login = client.post("/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"username":"rbac-owner","password":"initial-admin-password"}""")
+        }
+        assertEquals(HttpStatusCode.OK, login.status)
+        val body = Json.parseToJsonElement(login.bodyAsText()).jsonObject
+        assertEquals("SUPER_ADMIN", body.getValue("user").jsonObject.getValue("role").jsonPrimitive.content)
+        val token = body.getValue("accessToken").jsonPrimitive.content
+        assertEquals(HttpStatusCode.OK, client.get("/admin/users") { bearerAuth(token) }.status)
     }
 
     @Test

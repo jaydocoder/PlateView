@@ -1,6 +1,30 @@
 package com.jaydocoder.plateview.core.navigation
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.PaddingValues
+import com.jaydocoder.plateview.component.glass.shouldUseLiquidBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavDestination
+import androidx.compose.ui.Modifier
+import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavHostController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.material.icons.Icons
@@ -14,6 +38,8 @@ import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -30,6 +56,8 @@ import com.jaydocoder.plateview.feature.workorder.WechatMessageDetailRoute
 import com.jaydocoder.plateview.PlateViewDimensions
 import com.jaydocoder.plateview.component.glass.GlassNavigationBar
 import com.jaydocoder.plateview.component.glass.GlassNavigationItem
+
+internal val LocalDockContentPadding = compositionLocalOf<Dp> { 0.dp }
 
 @Composable
 fun AuthenticatedNavigation(
@@ -51,8 +79,8 @@ fun AuthenticatedNavigation(
             }
         }
     }
-    val isAdministrator = role == "ADMIN"
-    val isPrimaryAdministrator = isAdministrator && username == "admin"
+    val isPrimaryAdministrator = role == "SUPER_ADMIN"
+    val isAdministrator = role == "ADMIN" || isPrimaryAdministrator
     val navigateToVehicle = remember(navController) {
         { vehicleId: Long -> navController.navigate(VehicleDetailDestination(vehicleId)) }
     }
@@ -78,6 +106,10 @@ fun AuthenticatedNavigation(
         add(ProfileDestination)
     }
     val showBottomNavigation = topLevelDestinations.any { destination?.hasRoute(it::class) == true }
+    val overlapDock = showBottomNavigation && destination?.hasRoute<ScheduleDestination>() != true &&
+        android.os.Build.VERSION.SDK_INT == android.os.Build.VERSION_CODES.BAKLAVA &&
+        shouldUseLiquidBackdrop(LocalContext.current, LocalView.current.isHardwareAccelerated)
+    val dockBackdrop = if (overlapDock) rememberLayerBackdrop() else null
     val shouldReturnToHome = destination?.hasRoute<ScheduleDestination>() == true ||
         destination?.hasRoute<StatisticsDestination>() == true ||
         destination?.hasRoute<ProfileDestination>() == true
@@ -89,6 +121,7 @@ fun AuthenticatedNavigation(
         bottomBar = {
             if (showBottomNavigation) {
                 GlassNavigationBar(
+                    contentBackdrop = dockBackdrop,
                     modifier = androidx.compose.ui.Modifier
                         .fillMaxWidth()
                         .padding(horizontal = PlateViewDimensions.pageHorizontal, vertical = PlateViewDimensions.compactSpacing)
@@ -102,10 +135,12 @@ fun AuthenticatedNavigation(
             }
         },
     ) { padding ->
-        NavHost(
+        val contentPadding = if (overlapDock) PaddingValues(top = padding.calculateTopPadding()) else padding
+        PlateViewNavHost(
             navController = navController,
-            startDestination = SearchDestination,
-            modifier = androidx.compose.ui.Modifier.padding(padding),
+            modifier = Modifier.padding(contentPadding).consumeWindowInsets(padding).imePadding()
+                .then(if (dockBackdrop != null) Modifier.layerBackdrop(dockBackdrop) else Modifier),
+            dockContentPadding = if (overlapDock) padding else null,
         ) {
             composable<SearchDestination> {
                 SearchRoute(
@@ -163,3 +198,44 @@ private fun androidx.compose.foundation.layout.RowScope.BottomNavigationItem(
     selected: Boolean,
     onClick: () -> Unit,
 ) = GlassNavigationItem(label, icon, selected, onClick)
+
+@Composable
+internal fun PlateViewNavHost(
+    navController: NavHostController,
+    modifier: Modifier = Modifier,
+    dockContentPadding: PaddingValues? = null,
+    builder: NavGraphBuilder.() -> Unit,
+) {
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    CompositionLocalProvider(LocalDockContentPadding provides (dockContentPadding?.calculateBottomPadding() ?: 0.dp)) {
+        NavHost(
+            navController = navController,
+            startDestination = SearchDestination,
+            modifier = modifier,
+            enterTransition = { fadeIn(tween(ScreenFadeMillis)) + detailEnter(direction, returning = false) },
+            exitTransition = { fadeOut(tween(ScreenFadeMillis)) + detailExit(direction, returning = false) },
+            popEnterTransition = { fadeIn(tween(ScreenFadeMillis)) + detailEnter(direction, returning = true) },
+            popExitTransition = { fadeOut(tween(ScreenFadeMillis)) + detailExit(direction, returning = true) },
+            builder = builder,
+        )
+    }
+}
+
+private const val ScreenFadeMillis = 150
+private val ScreenEaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+
+private fun NavDestination.isBottomTab(): Boolean = hasRoute<SearchDestination>() ||
+    hasRoute<ScheduleDestination>() || hasRoute<StatisticsDestination>() || hasRoute<ProfileDestination>()
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.detailEnter(direction: Int, returning: Boolean) =
+    slideInHorizontally(tween(com.jaydocoder.plateview.PlateViewAnimations.shortDuration, easing = ScreenEaseOut)) { width ->
+        direction * screenMotionOffset(width, initialState.destination.isBottomTab() && targetState.destination.isBottomTab(), returning, entering = true)
+    }
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.detailExit(direction: Int, returning: Boolean) =
+    slideOutHorizontally(tween(com.jaydocoder.plateview.PlateViewAnimations.shortDuration, easing = ScreenEaseOut)) { width ->
+        direction * screenMotionOffset(width, initialState.destination.isBottomTab() && targetState.destination.isBottomTab(), returning, entering = false)
+    }
+
+internal fun screenMotionOffset(width: Int, betweenTabs: Boolean, returning: Boolean, entering: Boolean): Int =
+    if (betweenTabs) 0 else if (returning == entering) -width / 10 else width / 5

@@ -4,8 +4,9 @@ import { adaptAdminList, adaptAttachments, errorMessage } from "./adapters";
 import { normalizeAdminVehicleStatus } from "./api";
 
 describe("网页端业务纯函数", () => {
-  it("只有 admin 管理员可见主管理员模块", () => {
-    expect(canAccessPrimaryAdminModules({ username: "admin", role: "ADMIN" })).toBe(true);
+  it("主管理员模块不依赖用户名", () => {
+    expect(canAccessPrimaryAdminModules({ username: "第二位管理员", role: "SUPER_ADMIN" })).toBe(true);
+    expect(canAccessPrimaryAdminModules({ username: "admin", role: "ADMIN" })).toBe(false);
     expect(canAccessPrimaryAdminModules({ username: "其他管理员", role: "ADMIN" })).toBe(false);
     expect(canAccessPrimaryAdminModules({ username: "admin", role: "USER" })).toBe(false);
     expect(canAccessPrimaryAdminModules({ username: "普通用户", role: "USER" })).toBe(false);

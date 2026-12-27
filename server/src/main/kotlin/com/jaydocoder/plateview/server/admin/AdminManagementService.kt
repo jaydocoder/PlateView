@@ -1,6 +1,9 @@
 package com.jaydocoder.plateview.server.admin
 
 import com.jaydocoder.plateview.server.auth.AuthorizationService
+import com.jaydocoder.plateview.server.auth.AdminPrincipalMutationGuard
+import com.jaydocoder.plateview.server.auth.AuthorizationRepository
+import com.jaydocoder.plateview.server.auth.PermissionEffect
 import com.jaydocoder.plateview.server.auth.AvatarUpload
 import com.jaydocoder.plateview.server.auth.PermissionCode
 import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
@@ -32,9 +35,12 @@ internal class AdminManagementService(
     private val dataSource: DataSource,
 ) {
     private val authorization = AuthorizationService(dataSource)
+    private val authorizationRepository = AuthorizationRepository(dataSource)
     fun isPrimaryAdministrator(actorId: Long): Boolean = authorization.hasPermission(actorId, PermissionCode.ADMIN_USERS_MANAGE)
     fun dashboardSummary(actorId: Long): AdminDashboardSummary = dataSource.connection.use { connection ->
-        val primaryAdministrator = isPrimaryAdministrator(actorId)
+        val canReadUsers = authorization.hasPermission(actorId, PermissionCode.ADMIN_USERS_READ)
+        val canReadAudit = authorization.hasPermission(actorId, PermissionCode.ADMIN_AUDIT_READ)
+        val primaryAdministrator = authorization.hasPermission(actorId, PermissionCode.ADMIN_USERS_MANAGE)
         val accessScope = connection.vehicleAccessScope(actorId)
         val dsl = JooqConfiguration.dsl(connection)
         val vehicleCount = dsl.selectCount().from(VEHICLES)
@@ -44,15 +50,20 @@ internal class AdminManagementService(
                     .or(DSL.field("status", String::class.java).`in`("BLACKLISTED", "STRICT_CHECK")),
             )
             .fetchOne(0, Int::class.java) ?: 0
-        val userCount = dsl.selectCount().from(USERS).fetchOne(0, Int::class.java) ?: 0
+        val userCount = if (canReadUsers) dsl.selectCount().from(USERS).fetchOne(0, Int::class.java) ?: 0 else 0
         val importBatchCount = dsl.selectCount().from(IMPORT_BATCHES).fetchOne(0, Int::class.java) ?: 0
         AdminDashboardSummary(
             vehicleCount = vehicleCount,
             userCount = userCount,
             importBatchCount = importBatchCount,
             isPrimaryAdministrator = primaryAdministrator,
-            showSchedulePlanner = primaryAdministrator,
-            showWechatSync = primaryAdministrator,
+            showSchedulePlanner = primaryAdministrator &&
+                authorization.decision(actorId, PermissionCode.SCHEDULE_READ).source != com.jaydocoder.plateview.server.auth.GrantSource.USER_DENY &&
+                authorization.hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE),
+            showWechatSync = primaryAdministrator && authorization.hasPermission(actorId, PermissionCode.WORKORDER_READ) &&
+                authorization.hasPermission(actorId, PermissionCode.WORKORDER_REBUILD),
+            canReadUsers = canReadUsers,
+            canReadAudit = canReadAudit,
             updatedAt = Instant.now(),
         )
     }
@@ -115,11 +126,6 @@ internal class AdminManagementService(
         row.toVehicleRecord().visibleTo(accessScope)
     }
 
-    private fun getVehicleUnfiltered(vehicleId: Long): AdminVehicleRecord = dataSource.connection.use { connection ->
-        connection.vehicleRecordQuery(DSL.field("v.id", Long::class.java).eq(vehicleId.requirePositive("车辆标识")))
-            .fetchOne()
-            ?.toVehicleRecord() ?: throw AdminResourceNotFoundException("车辆不存在")
-    }
 
     private fun Connection.vehicleRecordQuery(condition: org.jooq.Condition): org.jooq.SelectConditionStep<org.jooq.Record> {
         @Suppress("UNCHECKED_CAST")
@@ -161,6 +167,7 @@ internal class AdminManagementService(
         command.validate()
         val vehicleId = try {
             inTransaction { connection ->
+                connection.requireVehicleWriteAccess(actorId, command.category)
                 AdminVehicleCreationPolicy.requireCreationAllowed(
                     isPrimaryAdministrator = isPrimaryAdministrator(actorId),
                     category = command.category,
@@ -185,7 +192,7 @@ internal class AdminManagementService(
         } catch (exception: SQLException) {
             throw exception.toAdminException()
         }
-        return getVehicleUnfiltered(vehicleId)
+        return getVehicle(vehicleId, actorId)
     }
 
     fun updateVehicle(vehicleId: Long, command: AdminVehicleCommand, expectedVersion: Int, actorId: Long): AdminVehicleRecord {
@@ -196,6 +203,7 @@ internal class AdminManagementService(
             inTransaction { connection ->
                 val existingCategory = connection.findVehicleCategoryForUpdate(vehicleId)
                     ?: throw AdminResourceNotFoundException("车辆不存在")
+                connection.requireVehicleWriteAccess(actorId, existingCategory, command.category)
                 AdminVehicleCreationPolicy.requireUpdateAllowed(
                     isPrimaryAdministrator = isPrimaryAdministrator(actorId),
                     originalCategory = existingCategory,
@@ -218,7 +226,7 @@ internal class AdminManagementService(
         } catch (exception: SQLException) {
             throw exception.toAdminException()
         }
-        return getVehicleUnfiltered(vehicleId)
+        return getVehicle(vehicleId, actorId)
     }
 
     fun updateVehicleStatus(
@@ -233,6 +241,8 @@ internal class AdminManagementService(
             throw AdminValidationException("已停用状态仅由导入流程在车辆缺失时设置")
         }
         inTransaction { connection ->
+            val category = connection.findVehicleCategoryForUpdate(vehicleId) ?: throw AdminResourceNotFoundException("车辆不存在")
+            connection.requireVehicleWriteAccess(actorId, category)
             val changed = JooqConfiguration.dsl(connection).update(VEHICLES)
                 .set(DSL.field("status"), status.name)
                 .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
@@ -242,7 +252,7 @@ internal class AdminManagementService(
                 .execute()
             if (changed == 0) throw vehicleWriteFailure(connection, vehicleId)
         }
-        return getVehicleUnfiltered(vehicleId)
+        return getVehicle(vehicleId, actorId)
     }
 
     fun listUsers(limit: Int, offset: Int): List<AdminUserRecord> = dataSource.connection.use { connection ->
@@ -275,16 +285,17 @@ internal class AdminManagementService(
                     otherLongTermAccessEnabled = record.get(12, Boolean::class.java) ?: false,
                     residentRemarksAccessEnabled = record.get(13, Boolean::class.java) ?: false,
                     wechatWorkOrderAccessEnabled = record.get(14, Boolean::class.java) ?: false,
-                ), authorization.effectivePermissions(id))
+                ), authorizationRepository.effectivePermissions(connection, id))
+                    .let { it.copy(role = connection.accountRole(id, it.role)) }
             }
     }
 
     fun createUser(command: AdminUserCreateCommand, actorId: Long): AdminUserRecord {
         command.validate()
         val userId = try {
-            dataSource.connection.use { connection ->
-                val isPrimaryAdministrator = isPrimaryAdministrator(actorId)
-                JooqConfiguration.dsl(connection).insertInto(USERS)
+            inTransaction { connection ->
+                connection.requireAccountManager(actorId)
+                val id = JooqConfiguration.dsl(connection).insertInto(USERS)
                     .columns(
                         DSL.field("username"), DSL.field("password_hash"), DSL.field("role"),
                         DSL.field("real_name"), DSL.field("schedule_access_enabled"),
@@ -292,11 +303,22 @@ internal class AdminManagementService(
                     )
                     .values(
                         command.username.trim(), BCrypt.hashpw(command.password, BCrypt.gensalt()),
-                        command.role.name, command.realName?.trimToNull()?.takeIf { isPrimaryAdministrator },
-                        command.scheduleAccessEnabled && isPrimaryAdministrator, "OPTIONAL", actorId, actorId,
+                        command.role.compatibilityRole, command.realName?.trimToNull(),
+                        command.scheduleAccessEnabled, "OPTIONAL", actorId, actorId,
                     )
                     .returning(DSL.field("id"))
                     .fetchOne(0, Long::class.java) ?: error("创建账号后未返回标识")
+                connection.assignAccountRole(id, command.role, actorId)
+                mapOf(
+                    PermissionCode.SCHEDULE_READ to command.scheduleAccessEnabled,
+                    PermissionCode.VEHICLE_LONG_TERM_READ to false,
+                    PermissionCode.VEHICLE_RESIDENT_REMARKS_READ to false,
+                    PermissionCode.WORKORDER_READ to false,
+                ).forEach { (code, enabled) ->
+                    val effect = if (enabled) PermissionEffect.ALLOW else PermissionEffect.DENY
+                    authorizationRepository.upsertOverride(connection, actorId, id, code, effect)
+                }
+                id
             }
 
         } catch (exception: SQLException) {
@@ -311,37 +333,21 @@ internal class AdminManagementService(
         expectedVersion.requireNonNegative("账号版本")
         command.validate()
         inTransaction { connection ->
-            com.jaydocoder.plateview.server.auth.AdminPrincipalMutationGuard.acquire(connection)
-            val existing = connection.findUserForUpdate(userId) ?: throw AdminResourceNotFoundException("账号不存在")
-            val profileChangeRequested = command.username != null || command.password != null || command.realName != null
-            val scheduleAccessChangeRequested = command.scheduleAccessEnabled != null
-            val roleOrStatusChanged = command.role != existing.role || command.status != existing.status
-            val userInfoChanged = hasUserInfoChanged(existing, command)
-            val updatePolicyChangeRequested = command.updatePolicy != null
-            val vehicleDataAccessChangeRequested = command.otherLongTermAccessEnabled != null || command.residentRemarksAccessEnabled != null || command.wechatWorkOrderAccessEnabled != null
-            if (com.jaydocoder.plateview.server.auth.AdminPrincipalMutationGuard.isMappedSuperAdmin(connection, userId) &&
-                existing.status == AdminUserStatus.ACTIVE &&
-                (command.role != AdminRole.ADMIN || command.status != AdminUserStatus.ACTIVE)
+            connection.requireAccountManager(actorId)
+            val row = connection.findUserForUpdate(userId) ?: throw AdminResourceNotFoundException("账号不存在")
+            val existing = withEffectivePermissions(row.copy(role = connection.accountRole(userId, row.role)),
+                authorizationRepository.effectivePermissions(connection, userId))
+            val permissionChanges = mapOf(
+                PermissionCode.SCHEDULE_READ to command.scheduleAccessEnabled,
+                PermissionCode.VEHICLE_LONG_TERM_READ to command.otherLongTermAccessEnabled,
+                PermissionCode.VEHICLE_RESIDENT_REMARKS_READ to command.residentRemarksAccessEnabled,
+                PermissionCode.WORKORDER_READ to command.wechatWorkOrderAccessEnabled,
+            ).filterValues { it != null }
+            val userInfoChanged = hasUserInfoChanged(existing, command) || permissionChanges.isNotEmpty()
+            if (existing.role == AdminRole.SUPER_ADMIN && existing.status == AdminUserStatus.ACTIVE &&
+                (command.role != AdminRole.SUPER_ADMIN || command.status != AdminUserStatus.ACTIVE)
             ) {
-                com.jaydocoder.plateview.server.auth.AdminPrincipalMutationGuard.requireOtherEffectiveManager(connection, userId)
-            }
-            AdminUserProfilePolicy.requireModificationAllowed(
-                canManageOtherUserProfiles = isPrimaryAdministrator(actorId),
-                profileChangeRequested = profileChangeRequested || scheduleAccessChangeRequested || updatePolicyChangeRequested || vehicleDataAccessChangeRequested,
-            )
-            AdminUserProfilePolicy.requireTargetModificationAllowed(
-                targetUsername = existing.username,
-                canManageOtherUserProfiles = isPrimaryAdministrator(actorId),
-                modificationRequested = profileChangeRequested || scheduleAccessChangeRequested || updatePolicyChangeRequested || vehicleDataAccessChangeRequested || roleOrStatusChanged,
-            )
-            if (scheduleAccessChangeRequested && existing.username == "admin") {
-                throw AdminValidationException("admin账号的排班入口不能关闭")
-            }
-            if (updatePolicyChangeRequested && existing.username == "admin") {
-                throw AdminValidationException("admin账号不能设置强制更新策略")
-            }
-            if (command.wechatWorkOrderAccessEnabled != null && existing.username == "admin") {
-                throw AdminValidationException("admin账号的微信车单访问权限不能关闭")
+                AdminPrincipalMutationGuard.requireOtherEffectiveManager(connection, userId)
             }
             command.username?.trim()?.let { username ->
                 val duplicate = JooqConfiguration.dsl(connection).selectOne()
@@ -352,14 +358,8 @@ internal class AdminManagementService(
                     throw AdminValidationException("账号名称已存在")
                 }
             }
-            if (userId == actorId && (command.role != AdminRole.ADMIN || command.status != AdminUserStatus.ACTIVE)) {
-                throw AdminValidationException("不能停用或降级当前登录管理员账号")
-            }
-            if (existing.role == AdminRole.ADMIN && existing.status == AdminUserStatus.ACTIVE &&
-                (command.role != AdminRole.ADMIN || command.status != AdminUserStatus.ACTIVE) &&
-                connection.activeAdministratorCount() <= 1
-            ) {
-                throw AdminConflictException("至少保留一个启用的管理员账号")
+            if (userId == actorId && (command.role != AdminRole.SUPER_ADMIN || command.status != AdminUserStatus.ACTIVE)) {
+                throw AdminValidationException("不能停用或降级当前登录超级管理员账号")
             }
             val changed = JooqConfiguration.dsl(connection)
                 .update(USERS)
@@ -372,7 +372,7 @@ internal class AdminManagementService(
                     ),
                 )
                 .set(DSL.field("real_name", String::class.java), DSL.coalesce(DSL.inline(command.realName?.trim()), DSL.field("real_name", String::class.java)))
-                .set(DSL.field("role", String::class.java), command.role.name)
+                .set(DSL.field("role", String::class.java), command.role.compatibilityRole)
                 .set(DSL.field("status", String::class.java), command.status.name)
                 .set(
                     DSL.field("schedule_access_enabled", Boolean::class.java),
@@ -404,6 +404,10 @@ internal class AdminManagementService(
                 .execute()
             if (changed == 0) throw AdminConflictException("账号已被其他管理员修改，请刷新后重试")
             if (userInfoChanged) connection.revokeUserSessions(userId)
+            if (existing.role != command.role) connection.assignAccountRole(userId, command.role, actorId)
+            permissionChanges.forEach { (code, enabled) ->
+                authorizationRepository.upsertOverride(connection, actorId, userId, code, if (enabled == true) PermissionEffect.ALLOW else PermissionEffect.DENY)
+            }
         }
         return getUser(userId)
     }
@@ -537,12 +541,22 @@ internal class AdminManagementService(
             .from(USERS)
             .where(DSL.field("id", Long::class.java).eq(userId))
             .fetchOne() ?: throw AdminResourceNotFoundException("账号不存在")
-        withEffectivePermissions(row.toUserRecord(), authorization.effectivePermissions(row.get("id", Long::class.java)!!))
+        val user = row.toUserRecord()
+        withEffectivePermissions(user.copy(role = connection.accountRole(userId, user.role)),
+            authorizationRepository.effectivePermissions(connection, userId))
+    }
+
+    private fun Connection.requireVehicleWriteAccess(actorId: Long, vararg categories: VehicleCategory) {
+        if (VehicleCategory.OTHER_LONG_TERM in categories && !vehicleAccessScope(actorId).otherLongTermAccessEnabled) {
+            throw AdminPermissionException("没有其他长期通行车辆访问权限")
+        }
     }
 
     private fun upsertProfiles(connection: Connection, vehicleId: Long, command: AdminVehicleCommand, actorId: Long) {
         val dsl = JooqConfiguration.dsl(connection)
         command.residentProfile?.let { profile ->
+            val canEditRemarks = connection.vehicleAccessScope(actorId).residentRemarksAccessEnabled
+            if (!canEditRemarks && profile.remarks.trimToNull() != null) throw AdminPermissionException("没有村民车辆备注访问权限")
             val table = RESIDENT_PROFILES
             dsl.insertInto(table)
                 .set(DSL.field("vehicle_id", Long::class.java), vehicleId)
@@ -557,7 +571,8 @@ internal class AdminManagementService(
                 .set(DSL.field("owner_name", String::class.java), DSL.excluded(DSL.field("owner_name", String::class.java)))
                 .set(DSL.field("identity_card_number", String::class.java), DSL.excluded(DSL.field("identity_card_number", String::class.java)))
                 .set(DSL.field("contact_phone", String::class.java), DSL.excluded(DSL.field("contact_phone", String::class.java)))
-                .set(DSL.field("remarks", String::class.java), DSL.excluded(DSL.field("remarks", String::class.java)))
+                .set(DSL.field("remarks", String::class.java), if (canEditRemarks) DSL.excluded(DSL.field("remarks", String::class.java))
+                    else DSL.field("resident_profiles.remarks", String::class.java))
                 .set(DSL.field("version", Int::class.java), DSL.field("resident_profiles.version", Int::class.java).plus(1))
                 .set(DSL.field("updated_by", Long::class.java), DSL.excluded(DSL.field("updated_by", Long::class.java)))
                 .execute()
@@ -657,7 +672,7 @@ internal class AdminManagementService(
         updatePolicy = AdminUpdatePolicy.valueOf(get("update_policy", String::class.java)!!),
         otherLongTermAccessEnabled = get("other_long_term_access_enabled", Boolean::class.java) ?: false,
         residentRemarksAccessEnabled = get("resident_remarks_access_enabled", Boolean::class.java) ?: false,
-        wechatWorkOrderAccessEnabled = (get("username", String::class.java) == "admin" && get("role", String::class.java) == "ADMIN") || (get("wechat_work_order_access_enabled", Boolean::class.java) ?: false),
+        wechatWorkOrderAccessEnabled = get("wechat_work_order_access_enabled", Boolean::class.java) ?: false,
     )
 
     private fun Connection.findUserForUpdate(userId: Long): AdminUserRecord? =
@@ -705,11 +720,29 @@ internal class AdminManagementService(
             .execute()
     }
 
-    private fun Connection.activeAdministratorCount(): Int =
-        JooqConfiguration.dsl(this).selectCount()
-            .from(USERS)
-            .where(DSL.field("role").eq("ADMIN").and(DSL.field("status").eq("ACTIVE")))
-            .fetchOne(0, Int::class.java) ?: 0
+    private fun Connection.requireAccountManager(actorId: Long) {
+        AdminPrincipalMutationGuard.acquire(this)
+        if (!AdminPrincipalMutationGuard.isMappedSuperAdmin(this, actorId) ||
+            PermissionCode.ADMIN_USERS_MANAGE !in authorizationRepository.effectivePermissions(this, actorId)) {
+            throw AdminPermissionException("仅超级管理员可以维护账号")
+        }
+    }
+
+    private fun Connection.accountRole(userId: Long, fallback: AdminRole): AdminRole =
+        JooqConfiguration.dsl(this).select(DSL.field("role_code", String::class.java))
+            .from(DSL.table("user_roles")).where(DSL.field("user_id", Long::class.java).eq(userId))
+            .fetchOne(0, String::class.java)?.let(AdminRole::valueOf) ?: fallback
+
+    private fun Connection.assignAccountRole(userId: Long, role: AdminRole, actorId: Long) {
+        val user = DSL.field("user_id", Long::class.java)
+        val code = DSL.field("role_code", String::class.java)
+        val assignedBy = DSL.field("assigned_by", Long::class.java)
+        JooqConfiguration.dsl(this).insertInto(DSL.table("user_roles"))
+            .set(user, userId).set(code, role.name).set(assignedBy, actorId)
+            .onConflict(user).doUpdate().set(code, role.name).set(assignedBy, actorId)
+            .set(DSL.field("assigned_at", java.sql.Timestamp::class.java), DSL.currentTimestamp())
+            .execute()
+    }
 
     private fun Connection.queryAuditEntries(filter: AdminAuditFilter, limit: Int, offset: Int): List<AdminAuditEntry> {
         val dsl = JooqConfiguration.dsl(this)
@@ -859,6 +892,8 @@ internal data class AdminDashboardSummary(
     val isPrimaryAdministrator: Boolean,
     val showSchedulePlanner: Boolean,
     val showWechatSync: Boolean,
+    val canReadUsers: Boolean,
+    val canReadAudit: Boolean,
     val updatedAt: Instant,
 )
 
@@ -886,23 +921,6 @@ internal object AdminVehicleCreationPolicy {
     }
 }
 
-internal object AdminUserProfilePolicy {
-    fun requireModificationAllowed(canManageOtherUserProfiles: Boolean, profileChangeRequested: Boolean) {
-        if (profileChangeRequested && !canManageOtherUserProfiles) {
-            throw AdminPermissionException("仅admin账号可以修改其他账号的用户名、密码或头像")
-        }
-    }
-
-    fun requireTargetModificationAllowed(
-        targetUsername: String,
-        canManageOtherUserProfiles: Boolean,
-        modificationRequested: Boolean,
-    ) {
-        if (targetUsername == "admin" && modificationRequested && !canManageOtherUserProfiles) {
-            throw AdminPermissionException("仅admin账号可以修改admin账号")
-        }
-    }
-}
 
 internal data class AdminVehicleListItem(
     val id: Long,
@@ -959,7 +977,7 @@ internal data class AdminLongTermProfile(
 )
 
 internal enum class AdminVehicleStatus { ACTIVE, STRICT_CHECK, BLACKLISTED, INACTIVE, DELETED }
-internal enum class AdminRole { ADMIN, USER }
+internal enum class AdminRole(val compatibilityRole: String) { ADMIN("ADMIN"), USER("USER"), SUPER_ADMIN("ADMIN") }
 internal enum class AdminUserStatus { ACTIVE, DISABLED }
 
 internal enum class AdminUpdatePolicy { OPTIONAL, FORCED }

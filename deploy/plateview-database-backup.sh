@@ -43,7 +43,7 @@ docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$POSTGRES_CONTAINER" \
     nice -n 15 pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > "$backup_file"
 [[ -s "$backup_file" ]] || die "备份文件为空"
 sha256sum "$backup_file" | tee "$backup_file.sha256"
-docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$POSTGRES_CONTAINER" pg_restore --list < "$backup_file" >/dev/null \
+docker exec -i "$POSTGRES_CONTAINER" pg_restore --list < "$backup_file" >/dev/null \
     || die "备份归档校验失败，禁止清理旧备份"
 
 # 分层保留：每日保留最近N天，周日备份按周保留，月初备份按月保留。

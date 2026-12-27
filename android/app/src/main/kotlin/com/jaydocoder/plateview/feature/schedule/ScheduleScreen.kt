@@ -56,7 +56,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import com.jaydocoder.plateview.component.glass.GlassSurface
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,6 +73,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import androidx.compose.ui.platform.LocalDensity
 
 private const val WEEK_PICKER_LIMIT = 5200
 private const val MONTH_PICKER_YEAR_MIN = 2020
@@ -139,6 +140,7 @@ fun ScheduleScreen(
         when {
             state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             state.error != null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text(state.error, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
+            displayedWeek != null && LocalDensity.current.fontScale >= 1.3f -> ScheduleWeekList(displayedWeek)
             displayedWeek != null -> ScheduleWeekGrid(displayedWeek)
         }
     }
@@ -209,13 +211,10 @@ private fun ScheduleHeader(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 IconButton(onClick = onPreviousWeek, modifier = Modifier.testTag("schedule_previous_week")) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "上一周") }
                 Text(
-                    week?.let { "第${it.weekNumber}周 · ${it.weekRangeLabel()}" } ?: "正在读取排班",
+                    week?.let { "第${it.weekNumber}周 · ${it.weekRangeLabel()}" } ?: "正在加载排班",
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
                 )
                 IconButton(onClick = onNextWeek, modifier = Modifier.testTag("schedule_next_week")) { Icon(Icons.AutoMirrored.Outlined.ArrowForward, "下一周") }
             }
@@ -534,6 +533,36 @@ private fun ThreeWeekWheel(
 }
 
 @Composable
+private fun ScheduleWeekList(week: ScheduleWeek) {
+    val dateLabel = remember { DateTimeFormatter.ofPattern("M月d日 EEEE", java.util.Locale.SIMPLIFIED_CHINESE) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("schedule_week_list"),
+        contentPadding = PaddingValues(PlateViewDimensions.pageHorizontal, PlateViewDimensions.pageVertical),
+        verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.itemSpacing),
+    ) {
+        items(7) { index ->
+            val date = week.weekStart.plusDays(index.toLong())
+            val shifts = week.shifts.filter { it.date == date }.sortedBy { it.type.ordinal }
+            GlassSurface(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(PlateViewDimensions.itemSpacing),
+                    verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.compactSpacing),
+                ) {
+                    Text(date.format(dateLabel), style = MaterialTheme.typography.titleMedium)
+                    if (shifts.isEmpty()) {
+                        Text("当天没有班次", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    shifts.forEach { shift ->
+                        Text("${shift.type.label} · ${shift.type.timeLabel}", style = MaterialTheme.typography.labelLarge)
+                        shift.persons.forEach { person -> Text(person.realName, style = MaterialTheme.typography.bodyLarge) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ScheduleWeekGrid(week: ScheduleWeek) {
     val dates = (0L..6L).map(week.weekStart::plusDays)
     BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(top = 8.dp)) {
@@ -676,9 +705,6 @@ private fun ShiftCell(type: ScheduleShiftType, shift: ScheduleShift?, width: Dp,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
                     color = schedulePersonNameColor(person.id),
                     textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
                 )
             }
         }

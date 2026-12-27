@@ -309,7 +309,8 @@ private fun Application.authenticationSettings(): AuthenticationSettings {
     val accessMinutes = environment.config.property("auth.accessTokenMinutes").getString().toLong()
     val refreshDays = environment.config.property("auth.refreshTokenDays").getString().toLong()
     val webCookieSecure = environment.config.propertyOrNull("auth.webCookieSecure")?.getString()?.toBooleanStrictOrNull() ?: true
-    return AuthenticationSettings(secret, initialPassword, Duration.ofMinutes(accessMinutes), Duration.ofDays(refreshDays), webCookieSecure)
+    val initialUsername = environment.config.propertyOrNull("auth.initialAdminUsername")?.getString()
+    return AuthenticationSettings(secret, initialPassword, Duration.ofMinutes(accessMinutes), Duration.ofDays(refreshDays), webCookieSecure, initialUsername)
 }
 
 private const val WEB_REFRESH_COOKIE = "plateview_web_refresh"
@@ -379,6 +380,7 @@ private data class AuthenticationSettings(
     val accessLifetime: Duration,
     val refreshLifetime: Duration,
     val webCookieSecure: Boolean,
+    val initialAdminUsername: String?,
 ) {
     val algorithm: Algorithm = Algorithm.HMAC256(secret)
     val verifier = JWT.require(algorithm).withIssuer(ISSUER).withAudience(AUDIENCE).build()
@@ -392,17 +394,25 @@ private class AuthService(
     private val wechatSyncHealthService: WechatSyncHealthService,
 ) {
     fun ensureInitialAdministrator() {
-        dataSource.connection.use { connection ->
-            val existing = JooqConfiguration.dsl(connection).selectOne()
-                .from(USERS)
-                .where(DSL.field("username").eq("admin"))
-                .fetchOne()
-            if (existing != null) return
-            JooqConfiguration.dsl(connection)
-                .insertInto(USERS)
+        JooqConfiguration.transaction(dataSource) { connection ->
+            AdminPrincipalMutationGuard.acquire(connection)
+            val dsl = JooqConfiguration.dsl(connection)
+            if (dsl.selectOne().from(USERS).limit(1).fetchAny() != null) return@transaction
+            val username = settings.initialAdminUsername?.trim()?.takeIf(String::isNotEmpty) ?: return@transaction
+            val id = dsl.insertInto(USERS)
                 .columns(DSL.field("username"), DSL.field("password_hash"), DSL.field("role"))
-                .values("admin", BCrypt.hashpw(settings.initialAdminPassword, BCrypt.gensalt()), "ADMIN")
+                .values(username, BCrypt.hashpw(settings.initialAdminPassword, BCrypt.gensalt()), "ADMIN")
+                .returningResult(DSL.field("id", Long::class.java)).fetchOne()!!.value1()
+            dsl.insertInto(DSL.table("user_roles"))
+                .set(DSL.field("user_id", Long::class.java), id)
+                .set(DSL.field("role_code", String::class.java), "SUPER_ADMIN")
                 .execute()
+            val role = DSL.field("role_code", String::class.java)
+            val permission = DSL.field("permission_code", String::class.java)
+            dsl.insertInto(DSL.table("role_permissions"), role, permission)
+                .select(dsl.select(DSL.inline("SUPER_ADMIN"), DSL.field("code", String::class.java))
+                    .from(DSL.table("permissions")))
+                .onConflictDoNothing().execute()
         }
     }
 
@@ -611,7 +621,10 @@ private class AuthService(
             id = userId,
             username = get("username", String::class.java)!!,
             passwordHash = get("password_hash", String::class.java)!!,
-            role = get("role", String::class.java)!!,
+            role = JooqConfiguration.dsl(dataSource).select(DSL.field("role_code", String::class.java))
+                .from(DSL.table("user_roles"))
+                .where(DSL.field("user_id", Long::class.java).eq(userId))
+                .fetchOne(0, String::class.java) ?: "USER",
             authVersion = get("auth_version", Long::class.java) ?: 0L,
             avatarVersion = get("avatar_version", Long::class.java) ?: 0L,
             avatar = get("avatar_content", ByteArray::class.java)?.let { AvatarContent(it, get("avatar_content_type", String::class.java)!!) },

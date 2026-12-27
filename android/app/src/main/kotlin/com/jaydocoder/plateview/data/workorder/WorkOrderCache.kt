@@ -11,10 +11,12 @@ import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
+internal const val ORDER_GEN = "COALESCE((SELECT orderGeneration FROM work_order_catalog_state WHERE userId = :userId), 0)"
+internal const val MESSAGE_GEN = "COALESCE((SELECT messageGeneration FROM work_order_catalog_state WHERE userId = :userId), 0)"
 
 @Entity(
     tableName = "work_order_cache",
-    primaryKeys = ["userId", "recordId"],
+    primaryKeys = ["userId", "generation", "recordId"],
     indices = [
         Index(value = ["userId", "sentAt", "recordId"]),
         Index(value = ["userId", "sourceKey", "orderYear", "orderNumber", "sentAt", "recordId"]),
@@ -51,6 +53,7 @@ data class WorkOrderCacheEntity(
     val isLatest: Boolean = true,
     val latestGroupKey: String = "",
     val displaySummary: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0") val generation: Long = 0,
 )
 
 @Entity(tableName = "work_order_catalog_state")
@@ -59,11 +62,13 @@ data class WorkOrderCatalogStateEntity(
     val catalogVersion: Long,
     val messageCatalogVersion: Long,
     val checkedAtEpochMillis: Long,
+    @androidx.room.ColumnInfo(defaultValue = "0") val orderGeneration: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val messageGeneration: Long = 0,
 )
 
 @Entity(
     tableName = "wechat_message_cache",
-    primaryKeys = ["userId", "messageId"],
+    primaryKeys = ["userId", "generation", "messageId"],
     indices = [
         Index(value = ["userId", "sentAt", "messageId"]),
         Index(value = ["userId", "sourceKey", "sentAt", "messageId"]),
@@ -89,6 +94,7 @@ data class WechatMessageCacheEntity(
     val sourceKey: String = "",
     val plateNumbers: String = "",
     val displaySummary: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0") val generation: Long = 0,
 )
 
 @Entity(
@@ -173,10 +179,12 @@ interface WorkOrderCacheDao {
         """
         SELECT c.* FROM work_order_cache AS c
         WHERE c.userId = :userId AND c.searchableText LIKE '%' || :keyword || '%'
+          AND c.generation = $ORDER_GEN
           AND (
             c.isLatest = 1 OR c.orderNumber IS NULL OR NOT EXISTS (
                 SELECT 1 FROM work_order_cache AS n
                 WHERE n.userId = c.userId
+                  AND n.generation = c.generation
                   AND n.sourceKey = c.sourceKey
                   AND n.orderYear = c.orderYear
                   AND n.orderNumber = c.orderNumber
@@ -203,13 +211,13 @@ interface WorkOrderCacheDao {
     )
     suspend fun search(userId: Long, keyword: String, limit: Int): List<WorkOrderCacheEntity>
 
-    @Query("SELECT * FROM work_order_cache WHERE userId = :userId AND recordId = :recordId")
+    @Query("SELECT * FROM work_order_cache WHERE userId = :userId AND generation = $ORDER_GEN AND recordId = :recordId")
     suspend fun get(userId: Long, recordId: Long): WorkOrderCacheEntity?
 
-    @Query("SELECT * FROM wechat_message_cache WHERE userId = :userId AND searchableText LIKE '%' || :keyword || '%' ORDER BY sentAt DESC, messageId DESC LIMIT :limit")
+    @Query("SELECT * FROM wechat_message_cache WHERE userId = :userId AND generation = $MESSAGE_GEN AND searchableText LIKE '%' || :keyword || '%' ORDER BY sentAt DESC, messageId DESC LIMIT :limit")
     suspend fun searchMessages(userId: Long, keyword: String, limit: Int): List<WechatMessageCacheEntity>
 
-    @Query("SELECT * FROM wechat_message_cache WHERE userId = :userId AND messageId = :messageId")
+    @Query("SELECT * FROM wechat_message_cache WHERE userId = :userId AND generation = $MESSAGE_GEN AND messageId = :messageId")
     suspend fun getMessage(userId: Long, messageId: Long): WechatMessageCacheEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -248,6 +256,38 @@ interface WorkOrderCacheDao {
         if (removedMessageIds.isNotEmpty()) deleteMessages(state.userId, removedMessageIds)
         updateState(state)
     }
+
+    @Query("INSERT INTO work_order_cache(userId,recordId,orderNumber,rawPlate,status,sourceName,location,rawValidTime,sentAt,searchableText,catalogRevision,cachedAt,lastValidatedAt,detailJson,orderYear,sourceKey,normalizedPlate,rawContent,remarks,senderUsername,senderDisplay,senderGroupNickname,displayName,isLatest,latestGroupKey,displaySummary,generation) SELECT userId,recordId,orderNumber,rawPlate,status,sourceName,location,rawValidTime,sentAt,searchableText,catalogRevision,cachedAt,lastValidatedAt,detailJson,orderYear,sourceKey,normalizedPlate,rawContent,remarks,senderUsername,senderDisplay,senderGroupNickname,displayName,isLatest,latestGroupKey,displaySummary,:staging FROM work_order_cache WHERE userId=:userId AND generation=:active")
+    suspend fun cloneOrders(userId: Long, active: Long, staging: Long)
+
+    @Query("INSERT INTO wechat_message_cache(userId,messageId,businessType,displayName,sourceName,sentAt,searchableText,catalogRevision,cachedAt,lastValidatedAt,detailJson,rawContent,matchedSnippet,senderUsername,senderDisplay,senderGroupNickname,sourceKey,plateNumbers,displaySummary,generation) SELECT userId,messageId,businessType,displayName,sourceName,sentAt,searchableText,catalogRevision,cachedAt,lastValidatedAt,detailJson,rawContent,matchedSnippet,senderUsername,senderDisplay,senderGroupNickname,sourceKey,plateNumbers,displaySummary,:staging FROM wechat_message_cache WHERE userId=:userId AND generation=:active")
+    suspend fun cloneMessages(userId: Long, active: Long, staging: Long)
+
+    @Query("DELETE FROM work_order_cache WHERE userId=:userId AND generation=:gen AND recordId IN (:ids)")
+    suspend fun removeOrders(userId: Long, gen: Long, ids: List<Long>)
+
+    @Query("DELETE FROM wechat_message_cache WHERE userId=:userId AND generation=:gen AND messageId IN (:ids)")
+    suspend fun removeMessages(userId: Long, gen: Long, ids: List<Long>)
+
+    @Transaction
+    suspend fun orderPage(userId: Long, gen: Long, rows: List<WorkOrderCacheEntity>, ids: List<Long>, publish: WorkOrderCatalogStateEntity?) {
+        if (rows.isNotEmpty()) upsert(rows)
+        if (ids.isNotEmpty()) removeOrders(userId, gen, ids)
+        if (publish != null) updateState(publish)
+    }
+
+    @Transaction
+    suspend fun messagePage(userId: Long, gen: Long, rows: List<WechatMessageCacheEntity>, ids: List<Long>, publish: WorkOrderCatalogStateEntity?) {
+        if (rows.isNotEmpty()) upsertMessages(rows)
+        if (ids.isNotEmpty()) removeMessages(userId, gen, ids)
+        if (publish != null) updateState(publish)
+    }
+
+    @Query("DELETE FROM work_order_cache WHERE userId = :userId AND generation != :active")
+    suspend fun discardOtherOrders(userId: Long, active: Long)
+
+    @Query("DELETE FROM wechat_message_cache WHERE userId = :userId AND generation != :active")
+    suspend fun discardOtherMessages(userId: Long, active: Long)
 
     @Query("DELETE FROM work_order_cache WHERE userId = :userId")
     suspend fun clearRecords(userId: Long)
@@ -291,7 +331,7 @@ interface WorkOrderCacheDao {
     suspend fun clearAll() { clearAllRecords(); clearAllStates(); clearAllMessages(); clearAllAttachmentTasks() }
 }
 
-@Database(entities = [WorkOrderCacheEntity::class, WorkOrderCatalogStateEntity::class, WechatMessageCacheEntity::class, WechatAttachmentDownloadTaskEntity::class], version = 9, exportSchema = true)
+@Database(entities = [WorkOrderCacheEntity::class, WorkOrderCatalogStateEntity::class, WechatMessageCacheEntity::class, WechatAttachmentDownloadTaskEntity::class], version = 11, exportSchema = true)
 abstract class WorkOrderCacheDatabase : RoomDatabase() {
     abstract fun dao(): WorkOrderCacheDao
 }

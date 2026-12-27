@@ -65,7 +65,7 @@ export function ProfilePage({ profile, onProfile, onLogout }: { profile: Profile
   return <section className="profile-page" aria-label="我的资料">
     <div className="profile-identity">
       <CurrentUserAvatar user={profile} />
-      <div className="profile-identity-text"><h2>{profile.username}</h2><span className="profile-role">{profile.role === "ADMIN" ? "管理员" : "普通用户"}</span></div>
+      <div className="profile-identity-text"><h2>{profile.username}</h2><span className="profile-role">{profile.role === "SUPER_ADMIN" ? "超级管理员" : profile.role === "ADMIN" ? "管理员" : "普通用户"}</span></div>
       <button type="button" className="profile-edit" aria-label="编辑我的资料" title="编辑我的资料" onClick={openEditor}><Pencil size={22} /></button>
     </div>
     <div className="profile-menu">

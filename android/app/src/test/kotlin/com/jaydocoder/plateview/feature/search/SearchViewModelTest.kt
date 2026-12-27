@@ -373,7 +373,25 @@ class SearchViewModelTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value.dataConfirmed)
-        assertTrue(viewModel.uiState.value.freshnessLabel.startsWith("数据已确认"))
+        assertEquals(null, viewModel.uiState.value.freshnessLabel)
+    }
+
+    @Test
+    fun `后台同步不提示但失败和离线过期仍提示`() = runTest {
+        val kind = CatalogKind.VEHICLE
+        val consistency = FakeCatalogConsistencyStateProvider()
+        val viewModel = createViewModel(consistencyStateProvider = consistency)
+
+        for (status in listOf(CatalogSyncStatus.CHECKING, CatalogSyncStatus.OUTDATED, CatalogSyncStatus.SYNCING)) {
+            consistency.freshness.value = mapOf(kind to CatalogFreshness(kind, status = status))
+            advanceUntilIdle()
+            assertEquals(null, viewModel.uiState.value.freshnessLabel)
+        }
+        for (status in listOf(CatalogSyncStatus.FAILED, CatalogSyncStatus.OFFLINE_STALE)) {
+            consistency.freshness.value = mapOf(kind to CatalogFreshness(kind, status = status))
+            advanceUntilIdle()
+            assertEquals("数据未确认，请谨慎核验", viewModel.uiState.value.freshnessLabel)
+        }
     }
 
     private fun createViewModel(

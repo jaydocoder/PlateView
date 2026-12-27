@@ -4,7 +4,7 @@ for (const hasPrimaryFlag of [true, false]) {
 test(`普通管理员保存角色状态且 admin 只读，接口主管理员标识${hasPrimaryFlag ? "存在" : "缺失"}`, async ({ page }, testInfo) => {
   await page.route("**/auth/web-refresh", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ accessToken: "test-token" }) }));
   await page.route("**/auth/profile", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: 10, username: "任意管理账号", role: "ADMIN", isPrimaryAdministrator: false }) }));
-  await page.route("**/admin/dashboard-summary", route => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
+  await page.route("**/admin/dashboard-summary", route => route.fulfill({ json: { canReadUsers: true } }));
   const users = [
     { id: 1, username: "admin", role: "ADMIN", status: "ACTIVE", version: 4, ...(hasPrimaryFlag ? { isPrimaryAdministrator: true } : {}) },
     { id: 2, username: "普通用户代表", role: "USER", status: "ACTIVE", version: 2 },

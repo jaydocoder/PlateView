@@ -1,5 +1,6 @@
 package com.jaydocoder.plateview.feature.admin
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -64,6 +65,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +90,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.text.BasicTextField
@@ -95,6 +98,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -310,6 +314,32 @@ fun AdminWorkspaceScreen(
     onOpenUpdate: (() -> Unit)? = null,
     onOpenSchedulePlanner: () -> Unit = {},
 ) {
+    var tabHistory by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val canReturnToTab: (AdminTab) -> Boolean = { tab ->
+        when (tab) {
+            AdminTab.Users -> uiState.canReadUsers
+            AdminTab.Audit -> uiState.canReadAudit
+            AdminTab.WechatSync, AdminTab.DataAccess -> uiState.isPrimaryAdministrator
+            else -> true
+        }
+    }
+    val selectTab: (AdminTab) -> Unit = { tab ->
+        if (tab != uiState.tab && canReturnToTab(tab)) {
+            tabHistory = ArrayList(tabHistory + uiState.tab.name)
+            onTabSelected(tab)
+        }
+    }
+    val returnToPrevious: () -> Unit = {
+        val previousIndex = tabHistory.indexOfLast { name ->
+            AdminTab.entries.any { it.name == name && it != uiState.tab && canReturnToTab(it) }
+        }
+        if (previousIndex < 0) onNavigateUp() else {
+            val previous = AdminTab.valueOf(tabHistory[previousIndex])
+            tabHistory = ArrayList(tabHistory.take(previousIndex))
+            onTabSelected(previous)
+        }
+    }
+    BackHandler(onBack = returnToPrevious)
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -317,7 +347,7 @@ fun AdminWorkspaceScreen(
                 modifier = Modifier.testTag("admin_top_bar"),
                 title = { Text("管理员工作台", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateUp) {
+                    IconButton(onClick = returnToPrevious) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回车辆查询")
                     }
                 },
@@ -344,8 +374,13 @@ fun AdminWorkspaceScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding),
         ) {
-            val visibleTabs = AdminTab.entries.filter {
-                it !in setOf(AdminTab.WechatSync, AdminTab.DataAccess) || uiState.isPrimaryAdministrator
+            val visibleTabs = AdminTab.entries.filter { tab ->
+                when (tab) {
+                    AdminTab.Users -> uiState.canReadUsers
+                    AdminTab.Audit -> uiState.canReadAudit
+                    AdminTab.WechatSync, AdminTab.DataAccess -> uiState.isPrimaryAdministrator
+                    else -> true
+                }
             }
             ScrollableTabRow(
                 selectedTabIndex = visibleTabs.indexOf(uiState.tab).coerceAtLeast(0),
@@ -374,7 +409,7 @@ fun AdminWorkspaceScreen(
                 visibleTabs.forEach { tab ->
                     Tab(
                         selected = tab == uiState.tab,
-                        onClick = { onTabSelected(tab) },
+                        onClick = { selectTab(tab) },
                         text = { 
                             Text(
                                 tab.label(), 
@@ -401,7 +436,9 @@ fun AdminWorkspaceScreen(
                             showSchedulePlanner = uiState.showSchedulePlanner,
                             showWechatSync = uiState.showWechatSync,
                             showPrimaryAdministration = uiState.isPrimaryAdministrator,
-                            onTabSelected = onTabSelected,
+                            canReadUsers = uiState.canReadUsers,
+                            canReadAudit = uiState.canReadAudit,
+                            onTabSelected = selectTab,
                             onOpenSchedulePlanner = onOpenSchedulePlanner,
                         )
 
@@ -682,12 +719,14 @@ private fun DashboardPane(
     showSchedulePlanner: Boolean,
     showWechatSync: Boolean,
     showPrimaryAdministration: Boolean,
+    canReadUsers: Boolean,
+    canReadAudit: Boolean,
     onTabSelected: (AdminTab) -> Unit,
     onOpenSchedulePlanner: () -> Unit,
-) {
+){
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize(),
+        columns = GridCells.Adaptive(minSize = 150.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)),
+        modifier = Modifier.fillMaxSize().testTag("admin_dashboard_grid"),
         contentPadding = PaddingValues(PlateViewDimensions.pageHorizontal, PlateViewDimensions.pageVertical),
         horizontalArrangement = Arrangement.spacedBy(PlateViewDimensions.itemSpacing),
         verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.itemSpacing),
@@ -695,13 +734,13 @@ private fun DashboardPane(
         item {
             DashboardCard("车辆档案", "$vehiclesCount 条记录", Icons.Outlined.VerifiedUser, MaterialTheme.colorScheme.primary) { onTabSelected(AdminTab.Vehicles) }
         }
-        item {
+        if (canReadUsers) item {
             DashboardCard("账号管理", "$usersCount 个用户", Icons.Outlined.SupervisorAccount, MaterialTheme.colorScheme.secondary) { onTabSelected(AdminTab.Users) }
         }
         item {
             DashboardCard("导入任务", "$importsCount 个批次", Icons.Outlined.FileUpload, MaterialTheme.colorScheme.tertiary) { onTabSelected(AdminTab.Imports) }
         }
-        item {
+        if (canReadAudit) item {
             DashboardCard("操作审计", "安全日志", Icons.Outlined.Security, MaterialTheme.colorScheme.outline) { onTabSelected(AdminTab.Audit) }
         }
         if (showSchedulePlanner) {
@@ -741,13 +780,14 @@ private fun DashboardCard(
 ) {
     GlassSurface(
         modifier = modifier
-            .height(140.dp)
+            .fillMaxWidth()
+            .heightIn(min = 140.dp)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(PlateViewDimensions.cornerLarge),
         elevated = true,
     ) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(16.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp).padding(16.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -767,7 +807,7 @@ private fun DashboardCard(
             }
             Column {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -889,7 +929,7 @@ private fun VehiclesPane(
             )
         }
         if (items.isEmpty() && !isPageLoading) item {
-            EmptyPane(if (searchQuery.isBlank()) "当前筛选条件下暂无车辆档案" else "未找到匹配的车辆档案")
+            EmptyPane(if (searchQuery.isBlank()) "没有符合条件的车辆。试试其他筛选条件。" else "未找到匹配车辆。检查车牌后再试。")
         }
         items(items, key = ManagedVehicleSummary::id) { item ->
             AdminVehicleItem(item, onEdit, onStatusChange, isSaving)
@@ -1055,6 +1095,7 @@ private fun VehicleStatusFilterSelector(
                 items(VehicleStatusFilter.entries, key = VehicleStatusFilter::name) { filter ->
                     GlassPill(
                         selected = filter == selected,
+                        emphasizeSelection = true,
                         modifier = Modifier.testTag("admin_vehicle_status_filter_${filter.name}"),
                         onClick = { onSelected(filter) },
                     ) {
@@ -1099,7 +1140,7 @@ private fun UsersPane(
                 }
             }
         }
-        if (items.isEmpty()) item { EmptyPane("暂无账号记录") }
+        if (items.isEmpty()) item { EmptyPane("还没有账号记录") }
         items(items, key = ManagedUser::id) { item ->
             GlassSurface(
                 modifier = Modifier
@@ -1161,7 +1202,7 @@ private fun ImportsPane(
                 }
             }
         }
-        if (items.isEmpty()) item { EmptyPane("暂无导入任务") }
+        if (items.isEmpty()) item { EmptyPane("还没有导入任务") }
         items(sortedItems, key = ManagedImportBatchSummary::id) { item ->
             GlassSurface(
                 modifier = Modifier.fillMaxWidth().clickable { onOpenBatch(item.id) },
@@ -1247,6 +1288,7 @@ private fun AuditPane(
                 items(AuditRange.entries, key = AuditRange::name) { range ->
                     FilterChip(
                         selected = range == filter.range,
+                        colors = adminFilterColors(),
                         onClick = { onRangeChanged(range) },
                         label = { Text(range.label) },
                     )
@@ -1278,6 +1320,7 @@ private fun AuditPane(
                 items(AuditResult.entries, key = AuditResult::name) { result ->
                     FilterChip(
                         selected = result == filter.result,
+                        colors = adminFilterColors(),
                         onClick = { onResultChanged(result) },
                         label = { Text(result.label) },
                         leadingIcon = if (result == AuditResult.ABNORMAL) {
@@ -1288,7 +1331,7 @@ private fun AuditPane(
             }
         }
         if (items.isEmpty() && !isPageLoading) {
-            item(key = "audit_empty") { EmptyPane("当前筛选条件下暂无审计记录") }
+            item(key = "audit_empty") { EmptyPane("未找到审计记录。试试其他筛选条件。") }
         }
         items(items, key = ManagedAuditEntry::id) { item -> AuditEntryItem(item) }
         if (isPageLoading) {
@@ -1358,7 +1401,7 @@ private fun <T> AuditSelector(
     var expanded by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     Box(modifier = if (testTag == null) modifier else modifier.testTag(testTag)) {
         OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-            Text(label, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(label, modifier = Modifier.weight(1f))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { option ->
@@ -1536,24 +1579,22 @@ private fun AdminPaneHeading(
 @Composable
 private fun AdminStatusBadge(label: String, tone: AdminStatusTone) {
     val containerColor = when (tone) {
-        AdminStatusTone.Positive -> MaterialTheme.colorScheme.primaryContainer
+        AdminStatusTone.Positive -> MaterialTheme.colorScheme.secondaryContainer
         AdminStatusTone.Caution -> StrictCheckContainerColor
         AdminStatusTone.Warning -> MaterialTheme.colorScheme.errorContainer
         AdminStatusTone.Neutral -> MaterialTheme.colorScheme.surfaceVariant
     }
     val contentColor = when (tone) {
-        AdminStatusTone.Positive -> MaterialTheme.colorScheme.onPrimaryContainer
+        AdminStatusTone.Positive -> MaterialTheme.colorScheme.onSecondaryContainer
         AdminStatusTone.Caution -> StrictCheckActionColor
         AdminStatusTone.Warning -> MaterialTheme.colorScheme.onErrorContainer
         AdminStatusTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-        GlassSurface(
-            color = containerColor,
-            contentColor = contentColor,
-            material = com.jaydocoder.plateview.component.glass.GlassMaterial.Tinted,
-            level = com.jaydocoder.plateview.component.glass.GlassSurfaceLevel.Inset,
-            opacity = 0.30f,
-        ) {
+    Surface(
+        color = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(50),
+    ) {
         Row(
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1719,7 +1760,7 @@ private fun UserEditorDialog(
                     }
                 }
             }
-            if (editor.originalUsername != "admin") {
+            if (editor.canEditProfile) {
                 item {
                     GlassDetailInset(
                         modifier = Modifier.fillMaxWidth(),
@@ -1806,7 +1847,7 @@ private fun UserEditorDialog(
             }
         }
         item { EditorSectionHeading("访问权限", "决定可访问的管理范围") }
-        val canEditTargetAccess = editor.canEditProfile || editor.originalUsername != "admin"
+        val canEditTargetAccess = editor.canEditProfile
         item {
             ChoiceField("分配角色", editor.role, USER_ROLES, enabled = canEditTargetAccess) { value ->
                 onChanged { it.copy(role = value) }
@@ -2229,6 +2270,7 @@ private fun ImportFilterControl(
     if (enabled) {
         GlassPill(
             selected = selected,
+            emphasizeSelection = true,
             modifier = modifier,
             onClick = onClick,
         ) {
@@ -2317,19 +2359,26 @@ private fun ImportRowItem(
                     IceLakePendingDot(contentDescription = "待核对")
                     Spacer(Modifier.width(8.dp))
                 }
-            GlassStatusBadge(
-                text = row.plateNumber ?: "???",
-                color = row.importPlateBadgeColor(),
-                contentColor = row.importPlateBadgeContentColor(),
-                prominent = true,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(row.importActionLabel(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-            if (row.sourceRowNumber > 0) {
-                Spacer(Modifier.width(6.dp))
-                Text("第${row.sourceRowNumber}行", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                Surface(
+                    color = row.importPlateBadgeColor(),
+                    contentColor = row.importPlateBadgeContentColor(),
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text(
+                        text = row.plateNumber ?: "???",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(row.importActionLabel(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                if (row.sourceRowNumber > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("第${row.sourceRowNumber}行", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                }
             }
-        }
             row.primarySubject?.let { Text(it, modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             row.warningMessage?.takeIf(String::isNotBlank)?.let { Text(it, modifier = Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
             row.errorMessage?.takeIf(String::isNotBlank)?.let { Text(it, modifier = Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
@@ -2680,6 +2729,7 @@ private fun ChoiceField(
             options.forEach { option ->
                 FilterChip(
                     selected = selected == option.value,
+                    colors = adminFilterColors(),
                     onClick = { if (enabled) onSelected(option.value) },
                     enabled = enabled,
                     label = { Text(option.label) },
@@ -2689,6 +2739,12 @@ private fun ChoiceField(
         }
     }
 }
+
+@Composable
+private fun adminFilterColors() = FilterChipDefaults.filterChipColors(
+    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+)
 
 @Composable
 private fun ReadOnlyChoiceField(label: String, value: String) {
@@ -3083,7 +3139,7 @@ private fun WechatSyncPane(
                                 onClick = { onOpenAttachment(issue) },
                                 modifier = Modifier.fillMaxWidth().testTag("wechat_attachment_retry_$imageId"),
                             ) {
-                                Text("原文件加载失败，重新加载")
+                                Text("重试加载原文件")
                             }
                         }
                     }
@@ -3359,7 +3415,11 @@ private fun String.statusTone(): AdminStatusTone = when (this) {
     "BLACKLISTED", "INACTIVE", "DELETED" -> AdminStatusTone.Warning
     else -> AdminStatusTone.Neutral
 }
-private fun ManagedUser.roleLabel(): String = if (role == "ADMIN") "管理员" else "核验员"
+private fun ManagedUser.roleLabel(): String = when (role) {
+    "SUPER_ADMIN" -> "超级管理员"
+    "ADMIN" -> "管理员"
+    else -> "核验员"
+}
 private fun ManagedUser.statusLabel(): String = if (status == "ACTIVE") "正常" else "已禁用"
 private fun String.importStatusLabel(): String = when (this) {
     "VALIDATED" -> "待发布"
@@ -3383,7 +3443,7 @@ private val VEHICLE_CATEGORIES = listOf(
     ChoiceOption("KANAS_TOURISM_DEVELOPMENT", "喀旅公司车辆"),
     ChoiceOption("OTHER_LONG_TERM", "其他长期通行车辆"),
 )
-private val USER_ROLES = listOf(ChoiceOption("USER", "普通用户"), ChoiceOption("ADMIN", "管理员"))
+private val USER_ROLES = listOf(ChoiceOption("USER", "普通用户"), ChoiceOption("ADMIN", "管理员"), ChoiceOption("SUPER_ADMIN", "超级管理员"))
 private val USER_STATUSES = listOf(ChoiceOption("ACTIVE", "启用"), ChoiceOption("DISABLED", "停用"))
 
 private const val EXCEL_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

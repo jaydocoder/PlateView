@@ -173,7 +173,7 @@ export const getStatisticsHistory = (filters: StatisticsFilters, query = "", off
   return request<StatisticsHistory>(`/statistics/events?${params}`, { signal });
 };
 export const synchronizeQueryEvents = (events: QueryEvent[]) => request<{ acceptedEventIds: string[] }>("/statistics/events", { method: "POST", body: JSON.stringify({ events }) });
-export const getAdminSummary = (signal?: AbortSignal) => request<unknown>("/admin/dashboard-summary", { signal });
+export const getAdminSummary = (signal?: AbortSignal) => request<import("./features/admin/modules").AdminReadAccess>("/admin/dashboard-summary", { signal });
 const adminVehicleStatuses = new Set(["ACTIVE", "INACTIVE", "BLACKLISTED", "STRICT_CHECK", "DELETED"]);
 export function normalizeAdminVehicleStatus(status: string) {
   const normalized = status.trim().toUpperCase();

@@ -244,7 +244,9 @@ private fun TemplateList(
         }
     }
     state.error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
-    if (!state.loading && state.templates.isEmpty()) item { Text("暂无模板") }
+    if (!state.loading && state.error == null && state.templates.isEmpty()) {
+        item { Text("还没有排班模板。可新建一个模板。", style = MaterialTheme.typography.bodyMedium) }
+    }
     items(state.templates, key = { it.id }) { item ->
         GlassSurface(
             modifier = Modifier.fillMaxWidth(),

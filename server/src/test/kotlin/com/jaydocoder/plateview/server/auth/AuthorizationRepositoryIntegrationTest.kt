@@ -130,11 +130,9 @@ class AuthorizationRepositoryIntegrationTest {
     @Test
     fun `legacy status update cannot disable final effective super admin after another is denied`() {
         val (first, second) = twoSuperAdmins("legacy-last", "legacy-other")
-        val legacyActor = connection.insertTestUser("legacy-actor")
-        connection.createStatement().use { it.executeUpdate("UPDATE users SET role='ADMIN' WHERE id=$legacyActor") }
         authorization.setUserOverride(first, first, PermissionCode.ADMIN_USERS_MANAGE, PermissionEffect.DENY, "deny-first")
         assertThrows<LastActiveSuperAdminException> {
-            adminManagement.updateUser(second, AdminUserUpdateCommand(AdminRole.ADMIN, AdminUserStatus.DISABLED), 0, legacyActor)
+            adminManagement.updateUser(second, AdminUserUpdateCommand(AdminRole.ADMIN, AdminUserStatus.DISABLED), 0, second)
         }
         assertTrue(authorization.hasPermission(second, PermissionCode.ADMIN_USERS_MANAGE))
     }
@@ -142,11 +140,9 @@ class AuthorizationRepositoryIntegrationTest {
     @Test
     fun `legacy demotion and self deny race preserves an effective super admin`() {
         val (first, second) = twoSuperAdmins("cross-race-first", "cross-race-second")
-        val legacyActor = connection.insertTestUser("cross-race-actor")
-        connection.createStatement().use { it.executeUpdate("UPDATE users SET role='ADMIN' WHERE id=$legacyActor") }
         val outcomes = race(
             { authorization.setUserOverride(first, first, PermissionCode.ADMIN_USERS_MANAGE, PermissionEffect.DENY, "cross-deny") },
-            { adminManagement.updateUser(second, AdminUserUpdateCommand(AdminRole.ADMIN, AdminUserStatus.DISABLED), 0, legacyActor) },
+            { adminManagement.updateUser(second, AdminUserUpdateCommand(AdminRole.ADMIN, AdminUserStatus.DISABLED), 0, first) },
         )
         assertEquals(1, outcomes.count { it })
         assertEquals(1, outcomes.count { !it })
@@ -155,11 +151,9 @@ class AuthorizationRepositoryIntegrationTest {
     @Test
     fun `last effective super admin cannot be demoted through legacy user update`() {
         val (first, second) = twoSuperAdmins("legacy-last", "legacy-other")
-        val legacyActor = connection.insertTestUser("legacy-demote-actor")
-        connection.createStatement().use { it.executeUpdate("UPDATE users SET role='ADMIN' WHERE id=$legacyActor") }
         authorization.setUserOverride(first, first, PermissionCode.ADMIN_USERS_MANAGE, PermissionEffect.DENY, "deny-first")
         assertThrows<LastActiveSuperAdminException> {
-            adminManagement.updateUser(second, AdminUserUpdateCommand(AdminRole.USER, AdminUserStatus.ACTIVE), 0, legacyActor)
+            adminManagement.updateUser(second, AdminUserUpdateCommand(AdminRole.USER, AdminUserStatus.ACTIVE), 0, second)
         }
         assertEquals(1, listOf(first, second).count { authorization.hasPermission(it, PermissionCode.ADMIN_USERS_MANAGE) })
         assertEquals(setOf("SUPER_ADMIN"), connection.queryStrings("SELECT role_code FROM user_roles WHERE user_id=$second"))
@@ -168,11 +162,9 @@ class AuthorizationRepositoryIntegrationTest {
     @Test
     fun `concurrent legacy role updates cannot remove both effective managers`() {
         val (first, second) = twoSuperAdmins("legacy-race-first", "legacy-race-second")
-        val legacyActor = connection.insertTestUser("role-race-actor")
-        connection.createStatement().use { it.executeUpdate("UPDATE users SET role='ADMIN' WHERE id=$legacyActor") }
         val outcomes = race(
-            { adminManagement.updateUser(first, AdminUserUpdateCommand(AdminRole.ADMIN, AdminUserStatus.DISABLED), 0, legacyActor) },
-            { adminManagement.updateUser(second, AdminUserUpdateCommand(AdminRole.ADMIN, AdminUserStatus.DISABLED), 0, legacyActor) },
+            { adminManagement.updateUser(first, AdminUserUpdateCommand(AdminRole.ADMIN, AdminUserStatus.DISABLED), 0, second) },
+            { adminManagement.updateUser(second, AdminUserUpdateCommand(AdminRole.ADMIN, AdminUserStatus.DISABLED), 0, first) },
         )
         assertEquals(1, outcomes.count { it })
         assertEquals(1, outcomes.count { !it })
@@ -226,7 +218,9 @@ class AuthorizationRepositoryIntegrationTest {
             listOf(first, second).map { action -> pool.submit<Boolean> {
                 barrier.countDown()
                 check(barrier.await(10, TimeUnit.SECONDS)) { "等待并发测试线程启动超时" }
-                try { action(); true } catch (_: LastActiveSuperAdminException) { false } catch (_: com.jaydocoder.plateview.server.admin.AdminConflictException) { false }
+                try { action(); true } catch (_: LastActiveSuperAdminException) { false }
+                catch (_: com.jaydocoder.plateview.server.admin.AdminConflictException) { false }
+                catch (_: com.jaydocoder.plateview.server.admin.AdminPermissionException) { false }
             } }.map { it.get(30, TimeUnit.SECONDS) }
         } finally { pool.shutdownNow() }
     }

@@ -630,6 +630,8 @@ private fun AdminAuditActor.toResponse(): AdminAuditActorResponse = AdminAuditAc
     val isPrimaryAdministrator: Boolean,
     val showSchedulePlanner: Boolean,
     val showWechatSync: Boolean,
+    val canReadUsers: Boolean,
+    val canReadAudit: Boolean,
     val updatedAt: String,
     val revision: Long,
 )
@@ -666,6 +668,8 @@ private fun AdminDashboardSummary.toResponse() = AdminDashboardSummaryResponse(
     isPrimaryAdministrator = isPrimaryAdministrator,
     showSchedulePlanner = showSchedulePlanner,
     showWechatSync = showWechatSync,
+    canReadUsers = canReadUsers,
+    canReadAudit = canReadAudit,
     updatedAt = updatedAt.toString(),
     revision = updatedAt.toEpochMilli(),
 )

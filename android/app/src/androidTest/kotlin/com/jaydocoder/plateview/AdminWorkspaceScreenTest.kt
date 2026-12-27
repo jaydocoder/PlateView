@@ -53,6 +53,41 @@ class AdminWorkspaceScreenTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun 工作台顶部与系统返回逐步回到访问过的标签() {
+        var tab by mutableStateOf(AdminTab.Dashboard)
+        var exits = 0
+        composeRule.setContent {
+            PlateViewTheme {
+                AdminWorkspaceScreen(
+                    uiState = AdminUiState(tab = tab, isLoading = false),
+                    onNavigateUp = { exits++ }, onTabSelected = { tab = it }, onRefresh = {},
+                    onCreateVehicle = {}, onEditVehicle = {}, onVehicleEditorChanged = {},
+                    onDismissVehicleEditor = {}, onSaveVehicle = {}, onDeactivateVehicle = {},
+                    onDismissVehicleDeactivation = {}, onConfirmVehicleDeactivation = {},
+                    onCreateUser = {}, onEditUser = {}, onUserEditorChanged = {},
+                    onDismissUserEditor = {}, onSaveUser = {}, onChooseImport = {},
+                    onOpenImportBatch = {}, onDismissImportBatch = {}, onImportResolution = { _, _ -> },
+                    onPublishImport = {}, onRollbackImport = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("打开车辆档案").performClick()
+        composeRule.onNodeWithText("数据导入").performClick()
+        composeRule.onNodeWithContentDescription("返回车辆查询").performClick()
+        composeRule.runOnIdle {
+            assertEquals(AdminTab.Vehicles, tab)
+            assertEquals(0, exits)
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.runOnIdle {
+            assertEquals(AdminTab.Dashboard, tab)
+            assertEquals(0, exits)
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            assertEquals(1, exits)
+        }
+    }
+
+    @Test
     fun 车辆档案显示真实总数并接受车牌检索输入() {
         var query: String? = null
         val vehicle = ManagedVehicleSummary(101, "新A12345", "RESIDENT", "村民车辆", "ACTIVE", 0, "小型汽车")
@@ -237,7 +272,7 @@ class AdminWorkspaceScreenTest {
     @Test
     fun admin编辑账号时可显示资料与头像操作() {
         val user = ManagedUser(11, "operator", "USER", "ACTIVE", 0, null, null)
-        var changedEditor: com.jaydocoder.plateview.feature.admin.UserEditorState? = null
+        var changedEditor by mutableStateOf(user.toEditor(canEditProfile = true))
 
         composeRule.setContent {
             PlateViewTheme {
@@ -246,12 +281,12 @@ class AdminWorkspaceScreenTest {
                         tab = AdminTab.Users,
                         users = listOf(user),
                         isLoading = false,
-                        userEditor = user.toEditor(canEditProfile = true),
+                        userEditor = changedEditor,
                     ),
                     onNavigateUp = {}, onTabSelected = {}, onRefresh = {}, onCreateVehicle = {}, onEditVehicle = {},
                     onVehicleEditorChanged = {}, onDismissVehicleEditor = {}, onSaveVehicle = {}, onDeactivateVehicle = {},
                     onDismissVehicleDeactivation = {}, onConfirmVehicleDeactivation = {}, onCreateUser = {}, onEditUser = {},
-                    onUserEditorChanged = { transform -> changedEditor = transform(user.toEditor(canEditProfile = true)) }, onDismissUserEditor = {}, onSaveUser = {}, onChooseImport = {},
+                    onUserEditorChanged = { transform -> changedEditor = transform(changedEditor) }, onDismissUserEditor = {}, onSaveUser = {}, onChooseImport = {},
                     onOpenImportBatch = {}, onDismissImportBatch = {}, onImportResolution = { _, _ -> },
                     onPublishImport = {}, onRollbackImport = {},
                 )
@@ -261,15 +296,19 @@ class AdminWorkspaceScreenTest {
         composeRule.onNodeWithText("账号资料").assertIsDisplayed()
         composeRule.onNodeWithText("新登录密码").assertIsDisplayed()
         composeRule.onNodeWithText("更换头像").assertIsDisplayed()
-        composeRule.onNodeWithText("显示排班功能").assertIsDisplayed()
+        composeRule.onNodeWithTag("admin_editor_content").performScrollToIndex(6)
         composeRule.onNodeWithTag("admin_schedule_access_switch").assertIsDisplayed()
-        composeRule.onNodeWithTag("admin_update_policy_switch").performScrollTo().assertIsDisplayed().performClick()
-        composeRule.runOnIdle { assertEquals(UserUpdatePolicy.FORCED, changedEditor?.updatePolicy) }
-        composeRule.onNodeWithTag("admin_editor_content").performTouchInput { swipeUp() }
+        composeRule.onNodeWithText("显示排班功能").assertIsDisplayed()
+        composeRule.onNodeWithTag("admin_editor_content").performScrollToIndex(7)
+        composeRule.onNodeWithTag("admin_update_policy_switch").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(UserUpdatePolicy.FORCED, changedEditor.updatePolicy) }
+        composeRule.onNodeWithTag("admin_update_policy_switch").performClick()
+        composeRule.runOnIdle { assertEquals(UserUpdatePolicy.OPTIONAL, changedEditor.updatePolicy) }
+        composeRule.onNodeWithTag("admin_editor_content").performScrollToIndex(8)
         composeRule.onAllNodesWithTag("admin_other_long_term_access_switch").assertCountEquals(1)
         composeRule.onAllNodesWithTag("admin_resident_remarks_access_switch").assertCountEquals(1)
-        composeRule.onNodeWithTag("admin_other_long_term_access_switch").performClick()
-        composeRule.runOnIdle { assertEquals(false, changedEditor?.otherLongTermAccessEnabled) }
+        composeRule.onNodeWithTag("admin_other_long_term_access_switch").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(false, changedEditor.otherLongTermAccessEnabled) }
     }
 
     @Test

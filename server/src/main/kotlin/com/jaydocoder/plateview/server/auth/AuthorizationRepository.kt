@@ -114,6 +114,9 @@ internal class AuthorizationRepository(private val dataSource: DataSource) {
         val users = table("users").`as`("u")
         val userRoles = table("user_roles").`as`("ur")
         val rolePermissions = table("role_permissions").`as`("rp")
+        if (!dsl.fetchExists(dsl.selectOne().from(users)
+                .where(field("u.id", Long::class.java).eq(userId))
+                .and(field("u.status", String::class.java).eq(ACTIVE_STATUS)))) return emptySet()
         val roleGrants = dsl.select(field("rp.permission_code", String::class.java))
             .from(users)
             .join(userRoles).on(field("ur.user_id", Long::class.java).eq(field("u.id", Long::class.java)))
@@ -169,18 +172,7 @@ internal class AuthorizationRepository(private val dataSource: DataSource) {
                         .and(field("permission_code", String::class.java).eq(code.value))
                         .execute()
                 } else {
-                    val overrides = table("user_permission_overrides")
-                    dsl.insertInto(overrides)
-                        .set(field("user_id", Long::class.java), targetId)
-                        .set(field("permission_code", String::class.java), code.value)
-                        .set(field("effect", String::class.java), effect.name)
-                        .set(field("changed_by", Long::class.java), actorId)
-                        .onConflict(field("user_id"), field("permission_code"))
-                        .doUpdate()
-                        .set(field("effect", String::class.java), DSL.excluded(field("effect", String::class.java)))
-                        .set(field("changed_by", Long::class.java), DSL.excluded(field("changed_by", Long::class.java)))
-                        .set(field("changed_at", java.sql.Timestamp::class.java), DSL.currentTimestamp())
-                        .execute()
+                    upsertOverride(connection, actorId, targetId, code, effect)
                 }
                 dsl.update(table("users"))
                     .set(field("auth_version", Int::class.java), field("auth_version", Int::class.java).plus(1))
@@ -201,5 +193,17 @@ internal class AuthorizationRepository(private val dataSource: DataSource) {
                     .set(field("metadata", org.jooq.JSONB::class.java), org.jooq.JSONB.valueOf(metadata.toString()))
                     .execute()
         }
+    }
+
+    fun upsertOverride(connection: Connection, actorId: Long, targetId: Long, code: PermissionCode, effect: PermissionEffect) {
+        val user = field("user_id", Long::class.java)
+        val permission = field("permission_code", String::class.java)
+        val effectField = field("effect", String::class.java)
+        val changedBy = field("changed_by", Long::class.java)
+        JooqConfiguration.dsl(connection).insertInto(table("user_permission_overrides"))
+            .set(user, targetId).set(permission, code.value).set(effectField, effect.name).set(changedBy, actorId)
+            .onConflict(user, permission).doUpdate().set(effectField, effect.name).set(changedBy, actorId)
+            .set(field("changed_at", java.sql.Timestamp::class.java), DSL.currentTimestamp())
+            .execute()
     }
 }

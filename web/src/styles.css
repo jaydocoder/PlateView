@@ -97,3 +97,40 @@ body:has(.home-fixed-tools) .page>.result-section{scroll-margin-top:196px}
 .account-list-avatar{flex:0 0 34px;overflow:hidden}
 .glass-surface.account-editor-card{background:#f4f8f6;backdrop-filter:none;-webkit-backdrop-filter:none}.account-editor-card .vehicle-editor-actions{position:static;margin:22px 0 0;padding:16px 0 0;justify-content:flex-end;background:transparent;backdrop-filter:none;gap:12px}.account-editor-card .vehicle-editor-actions button{min-height:44px;border-radius:999px}.account-editor-card .vehicle-editor-actions .secondary{border:0}.account-editor-card .account-editor-fields{padding-top:12px;gap:16px}
 .account-list-heading{display:grid;gap:8px;margin:2px 0 4px}.account-list-heading h3{margin:0;font-size:18px;color:var(--ink)}.account-list-heading>span{color:var(--muted);font-size:13px}.account-add-button{width:100%;min-height:48px;border-radius:14px;margin-top:2px}.admin-user-row{align-items:center;min-height:82px;background:rgba(255,255,255,.78)}.admin-user-row .chevron{margin-left:0}.account-choice-row button:disabled{border-color:#d5dbd8;background:#dfe4e2;color:#9ca7a2;cursor:not-allowed;opacity:1}
+
+/* 搜索与车辆样板：保持内容实色，文字层级独立于材质。 */
+:root{--muted:#51685f;--teal:#076875}
+.result-row:not(.leader-result){background:#f9fcfa}
+.result-copy .result-meta-time{color:var(--muted)!important;font-size:.8125rem!important;white-space:normal;overflow-wrap:anywhere}
+.vehicle-detail-identity{overflow:hidden;border:1px solid var(--line);border-radius:22px;background:#f9fcfa;margin-block-end:16px}
+.vehicle-detail-identity .vehicle-detail-cover{min-height:0;aspect-ratio:4/1;margin:0;border:0;border-radius:0}
+.vehicle-detail-summary{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:16px}
+.vehicle-detail-summary h2{margin:0;font-size:1.125rem;line-height:1.3}
+.vehicle-detail-summary .status{font-size:.8125rem}
+.vehicle-detail-page .detail-section{background:#f9fcfa}
+.vehicle-detail-page .detail-field strong{overflow-wrap:anywhere}
+.vehicle-admin-card:not(:hover){background:#f9fcfa}
+.account-editor-card .account-form-section{border-block-start:1px solid var(--line);padding-block-start:12px}
+@media(max-width:760px){
+  body:has(.home-fixed-tools) .home-fixed-tools .status-pill{font-size:.75rem;white-space:normal;line-height:1.1;padding-inline:4px}
+}
+@media(prefers-reduced-motion:reduce){.result-row:hover{transform:none}}
+
+/* 双端共用的视觉层级：浮层突出操作，业务内容采用稳定的实体表面。 */
+:root{--panel:#f9fcfa;--page-surface:#f9fcfa;--page-radius:20px;--page-space:clamp(12px,2vw,22px)}
+.content-wrap,.content-wrap>.page,.admin-content{min-width:0}
+.page-heading h2{font-size:clamp(1.375rem,2.8vw,2rem);overflow-wrap:anywhere}
+.page-heading:not(.home-fixed-tools .page-heading){flex-wrap:wrap}
+.login-panel,.sidebar,.data-panel,.admin-module-card,.history-row{background:var(--page-surface);backdrop-filter:none;-webkit-backdrop-filter:none}
+.login-panel,.data-panel,.admin-module-card{border-radius:var(--page-radius)}
+.detail-section{gap:12px;margin-block-start:var(--page-space)}
+.detail-section .detail-field,.detail-section .long-content{min-width:0;overflow-wrap:anywhere}
+.home-fixed-tools,.home-fixed-tools .search-box,.result-section .section-title{backdrop-filter:none;-webkit-backdrop-filter:none}
+.home-fixed-tools .search-box:focus-within{outline:2px solid var(--teal);outline-offset:2px}
+.admin-module-card>small{display:block;font-size:.8125rem;line-height:1.35;overflow-wrap:anywhere}
+.admin-module-card:hover{transform:none}
+.vehicle-action-menu button,.back-button{min-height:44px}
+@media(max-width:480px){
+  .detail-section .field-grid,.detail-section .detail-fields{grid-template-columns:minmax(0,1fr)}
+  .data-panel{padding:var(--page-space)}
+}

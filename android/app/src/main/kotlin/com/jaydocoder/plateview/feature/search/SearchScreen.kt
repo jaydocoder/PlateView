@@ -1,8 +1,10 @@
 package com.jaydocoder.plateview.feature.search
 
+import com.jaydocoder.plateview.core.navigation.LocalDockContentPadding
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
@@ -54,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +73,7 @@ import com.jaydocoder.plateview.R
 import com.jaydocoder.plateview.component.InactiveVehicleStatusBadge
 import com.jaydocoder.plateview.component.VehiclePlateBadge
 import com.jaydocoder.plateview.component.rememberCurrentBeijingTime
+import com.jaydocoder.plateview.component.glass.GlassMaterial
 import com.jaydocoder.plateview.component.glass.GlassSurface
 import com.jaydocoder.plateview.component.glass.LiquidGlassInput
 import com.jaydocoder.plateview.domain.history.SearchHistoryItem
@@ -219,7 +223,7 @@ fun SearchScreen(
                 contentPadding = PaddingValues(
                     start = PlateViewDimensions.pageHorizontal,
                     end = PlateViewDimensions.pageHorizontal,
-                    bottom = PlateViewDimensions.pageVertical,
+                    bottom = PlateViewDimensions.pageVertical + LocalDockContentPadding.current,
                 ),
                 verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.itemSpacing),
             ) {
@@ -340,6 +344,17 @@ private fun SearchStickyHeader(
         modifier = Modifier.fillMaxWidth().testTag(testTag),
         color = MaterialTheme.colorScheme.background,
     ) {
+        if (LocalDensity.current.fontScale >= 1.3f) {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SectionTitle(title)
+                SearchSectionStatus(state, count)
+                if (health != null) WechatSyncHealthBadge(health, Modifier.fillMaxWidth())
+            }
+            return@Surface
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -365,41 +380,36 @@ private fun SearchStickyHeader(
 @Composable
 private fun WechatSyncHealthBadge(health: WechatSyncHealth, modifier: Modifier = Modifier) {
     val healthy = health.state == "ONLINE_HEALTHY"
-    val containerColor = if (healthy) {
-        MaterialTheme.colorScheme.secondaryContainer
-    } else {
-        MaterialTheme.colorScheme.errorContainer
-    }
-    val contentColor = if (healthy) {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    } else {
-        MaterialTheme.colorScheme.onErrorContainer
-    }
+    val colors = MaterialTheme.colorScheme
+    val statusColor = if (healthy) colors.primary else colors.error
     val title = if (healthy) "微信正常" else "微信异常"
     val time = health.lastSuccessfulSyncAt?.let(::formatWechatSyncTime) ?: "尚无成功同步记录"
-    Surface(
-        modifier = modifier.height(38.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        shape = RoundedCornerShape(PlateViewDimensions.cornerSmall),
+    GlassSurface(
+        modifier = modifier.heightIn(min = 38.dp).testTag("wechat_sync_health_badge"),
+        material = GlassMaterial.Input,
+        color = if (healthy) colors.secondaryContainer else colors.errorContainer,
+        opacity = 0.88f,
+        sampleBackdrop = true,
+        shape = CircleShape,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-                softWrap = false,
-            )
-            Text(
-                text = time,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                maxLines = 1,
-                softWrap = false,
-            )
+            Box(Modifier.size(6.dp).background(statusColor, CircleShape))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title,
+                    color = colors.onSurface,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                )
+                Text(
+                    text = time,
+                    color = colors.onSurface,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                )
+            }
         }
     }
 }
@@ -417,6 +427,7 @@ private fun WechatMessageCandidateRow(message: WechatMessage, query: String, onS
         modifier = Modifier.fillMaxWidth().clickable { onSelected(message) }.testTag("wechat_message_${message.id}"),
         shape = RoundedCornerShape(PlateViewDimensions.cornerLarge),
         elevated = true,
+        sampleBackdrop = false,
         color = accent ?: MaterialTheme.colorScheme.background,
         opacity = accent?.let { if (isSystemInDarkTheme()) 0.18f else 0.12f },
         borderColor = accent,
@@ -533,6 +544,7 @@ private fun WorkOrderCandidateRow(candidate: WorkOrder, query: String, onSelecte
         modifier = Modifier.fillMaxWidth().clickable { onSelected(candidate) }.testTag("work_order_${candidate.id}"),
         shape = RoundedCornerShape(PlateViewDimensions.cornerLarge),
         elevated = true,
+        sampleBackdrop = false,
         color = accent ?: MaterialTheme.colorScheme.background,
         opacity = accent?.let { if (darkTheme) 0.18f else 0.12f },
         borderColor = accent,
@@ -713,6 +725,8 @@ private fun SearchBar(
         onValueChange = onQueryChanged,
         modifier = modifier.fillMaxWidth().testTag("search_input_surface"),
         inputModifier = Modifier.testTag("search_input"),
+        sampleBackdrop = true,
+        placeholder = { Text("输入车牌号码") },
         leadingIcon = {
             Icon(
                 imageVector = Icons.Outlined.Search,
@@ -745,7 +759,8 @@ private fun SearchFeedback(
 ) {
     AnimatedVisibility(
         visible = resultState != SearchResultState.Idle,
-        enter = fadeIn() + slideInVertically()
+        enter = fadeIn(tween(100)),
+        exit = fadeOut(tween(100)),
     ) {
         when (resultState) {
             SearchResultState.Idle -> Unit
@@ -876,15 +891,13 @@ private fun SectionTitle(
         style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.onBackground,
         fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        softWrap = false,
     )
 }
 
 @Composable
 private fun VehicleCandidateRow(
     candidate: VehicleCandidate,
-    freshnessLabel: String,
+    freshnessLabel: String?,
     onSelected: (VehicleCandidate) -> Unit,
 ) {
     GlassSurface(
@@ -895,6 +908,7 @@ private fun VehicleCandidateRow(
             .clickable(enabled = candidate.detailAccessible) { onSelected(candidate) },
         shape = RoundedCornerShape(PlateViewDimensions.cornerLarge),
         elevated = true,
+        sampleBackdrop = false,
     ) {
         Row(
             modifier = Modifier
@@ -926,12 +940,14 @@ private fun VehicleCandidateRow(
                         maxLines = 1,
                     )
                 }
-                CandidateCompactBadge(
-                    text = freshnessLabel,
-                    modifier = Modifier.padding(top = 4.dp),
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
+                freshnessLabel?.let { label ->
+                    CandidateCompactBadge(
+                        text = label,
+                        modifier = Modifier.padding(top = 4.dp),
+                        containerColor = if (label == "核验就绪") MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.errorContainer,
+                        contentColor = if (label == "核验就绪") MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
             }
             
             if (candidate.detailAccessible) {

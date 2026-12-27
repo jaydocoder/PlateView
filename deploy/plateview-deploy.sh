@@ -260,6 +260,8 @@ if deployment_requires_backup "$active_commit" "$migration_changes"; then
     log "检测到数据库迁移变更，创建部署前备份：$backup_file"
     docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$POSTGRES_CONTAINER" \
         nice -n 15 pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > "$backup_file"
+    docker exec -i "$POSTGRES_CONTAINER" pg_restore --list < "$backup_file" >/dev/null \
+        || die "部署前备份归档目录不可读，停止部署"
     sha256sum "$backup_file"
 else
     log "本次没有数据库迁移变更，跳过额外完整备份"

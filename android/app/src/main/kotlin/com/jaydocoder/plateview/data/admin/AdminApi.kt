@@ -286,6 +286,8 @@ data class AdminDashboardSummaryDto(
     val isPrimaryAdministrator: Boolean,
     val showSchedulePlanner: Boolean,
     val showWechatSync: Boolean,
+    val canReadUsers: Boolean = false,
+    val canReadAudit: Boolean = false,
     val updatedAt: String,
     val revision: Long,
 )

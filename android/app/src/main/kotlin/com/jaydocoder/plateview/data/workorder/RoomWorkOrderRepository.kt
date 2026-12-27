@@ -49,19 +49,22 @@ class RoomWorkOrderRepository @Inject constructor(
 ) : WorkOrderRepository {
     private val gson = Gson()
     private val synchronizationMutex = Mutex()
+    private val accountLocks = mutableMapOf<Long, Mutex>()
+    private fun accountLock(userId: Long) = synchronized(accountLocks) { accountLocks.getOrPut(userId) { Mutex() } }
     private val attachmentManifestMutex = Mutex()
     private val attachmentDownloadMutex = Mutex()
-    private val workOrderSearchCache = SearchResultCache<List<WorkOrder>>(24)
-    private val messageSearchCache = SearchResultCache<List<WechatMessage>>(24)
+    private val orderResults = EpochSearchResultCache<WorkOrder>(24)
+    private val messageResults = EpochSearchResultCache<WechatMessage>(24)
 
     override suspend fun searchCached(userId: Long, keyword: String): List<WorkOrder> = searchCached(userId, keyword, MAXIMUM_RESULTS)
 
     override suspend fun searchCached(userId: Long, keyword: String, limit: Int): List<WorkOrder> {
         val startedAt = SystemClock.elapsedRealtime()
         val normalized = normalize(keyword)
-        return searchCache(workOrderSearchCache, userId, normalized, limit, dao.state(userId)?.catalogVersion ?: 0L, SearchMetricKind.WORK_ORDER, SystemClock.elapsedRealtime() - startedAt, searchIndex::ensureReady, { searchIndex.ftsAvailable }) {
-            searchIndex.searchWorkOrdersDetailed(userId, normalized, limit.coerceIn(1, 50))
-        }
+        return searchEpochCache(
+            orderResults, userId, { dao.state(userId)?.catalogVersion ?: 0L }, normalized, limit,
+            SearchMetricKind.WORK_ORDER, SystemClock.elapsedRealtime() - startedAt,
+        ) { searchIndex.searchWorkOrdersDetailed(userId, normalized, limit.coerceIn(1, 50)) }
     }
 
     override suspend fun searchRemote(accessToken: String, keyword: String): List<WorkOrder> =
@@ -72,9 +75,10 @@ class RoomWorkOrderRepository @Inject constructor(
     override suspend fun searchMessagesCached(userId: Long, keyword: String, limit: Int): List<WechatMessage> {
         val startedAt = SystemClock.elapsedRealtime()
         val normalized = normalize(keyword)
-        return searchCache(messageSearchCache, userId, normalized, limit, dao.state(userId)?.messageCatalogVersion ?: 0L, SearchMetricKind.WECHAT_MESSAGE, SystemClock.elapsedRealtime() - startedAt, searchIndex::ensureReady, { searchIndex.ftsAvailable }) {
-            searchIndex.searchMessagesDetailed(userId, normalized, limit.coerceIn(1, 50))
-        }
+        return searchEpochCache(
+            messageResults, userId, { dao.state(userId)?.messageCatalogVersion ?: 0L }, normalized, limit,
+            SearchMetricKind.WECHAT_MESSAGE, SystemClock.elapsedRealtime() - startedAt,
+        ) { searchIndex.searchMessagesDetailed(userId, normalized, limit.coerceIn(1, 50)) }
     }
 
     override suspend fun searchMessagesRemote(accessToken: String, keyword: String, offset: Int): WechatMessagePage {
@@ -86,14 +90,32 @@ class RoomWorkOrderRepository @Inject constructor(
     override suspend fun searchHomeRemote(accessToken: String, userId: Long, keyword: String): WorkOrderHomeSearchResult =
         searchHomeRemote(accessToken, userId, keyword, MAXIMUM_RESULTS)
 
+    private data class WriteTicket(val epoch: Pair<Long, Long?>?, val revision: Long, val generation: Long)
+
+    private suspend fun writeTicket(userId: Long, orders: Boolean): WriteTicket {
+        val epoch = (if (orders) orderResults else messageResults).ticket(userId)
+        val state = dao.state(userId)
+        return if (orders) WriteTicket(epoch, state?.catalogVersion ?: 0, state?.orderGeneration ?: 0)
+        else WriteTicket(epoch, state?.messageCatalogVersion ?: 0, state?.messageGeneration ?: 0)
+    }
+
+    private suspend fun guardedWrite(userId: Long, orders: Boolean, ticket: WriteTicket, write: suspend (Long) -> Unit) = accountLock(userId).withLock {
+        synchronizationMutex.withLock {
+            check(ticket.epoch != null && ticket == writeTicket(userId, orders)) { "目录已变更，请重新查询" }
+            write(ticket.generation)
+        }
+    }
+
     override suspend fun searchHomeRemote(accessToken: String, userId: Long, keyword: String, limit: Int): WorkOrderHomeSearchResult {
         searchIndex.ensureReady()
+        val orderTicket = writeTicket(userId, true)
+        val messageTicket = writeTicket(userId, false)
         val response = api.searchHome(bearer(accessToken), keyword, limit.coerceIn(1, 50))
         val workOrders = response.workOrderCandidates.map(WorkOrderDto::toDomain)
         val messages = response.wechatMessages.map(WechatMessageDto::toDomain)
         val now = System.currentTimeMillis()
-        if (workOrders.isNotEmpty()) dao.upsert(workOrders.map { it.toEntity(userId, gson, now, now) })
-        if (messages.isNotEmpty()) dao.upsertMessages(messages.map { it.toEntity(userId, gson, response.catalogVersion, now, now) })
+        if (workOrders.isNotEmpty()) guardedWrite(userId, true, orderTicket) { gen -> dao.upsert(workOrders.map { it.toEntity(userId, gson, now, now).copy(generation = gen) }) }
+        if (messages.isNotEmpty()) guardedWrite(userId, false, messageTicket) { gen -> dao.upsertMessages(messages.map { it.toEntity(userId, gson, response.catalogVersion, now, now).copy(generation = gen) }) }
         return WorkOrderHomeSearchResult(
             workOrders = workOrders,
             wechatMessages = messages,
@@ -109,9 +131,10 @@ class RoomWorkOrderRepository @Inject constructor(
         dao.getMessage(userId, messageId)?.let(::decodeWechatMessage)
 
     override suspend fun refreshWechatMessage(accessToken: String, userId: Long, messageId: Long): WechatMessage {
+        val ticket = writeTicket(userId, false)
         val record = api.messageDetail(bearer(accessToken), messageId).toDomain()
         val now = System.currentTimeMillis()
-        dao.upsertMessages(listOf(record.toEntity(userId, gson, catalogRevision = 0, cachedAt = now, lastValidatedAt = now)))
+        guardedWrite(userId, false, ticket) { gen -> dao.upsertMessages(listOf(record.toEntity(userId, gson, 0, now, now).copy(generation = gen))) }
         return record
     }
 
@@ -121,10 +144,15 @@ class RoomWorkOrderRepository @Inject constructor(
         forceVersionCheck: Boolean,
         targetWorkOrderRevision: Long?,
         targetMessageRevision: Long?,
-    ): WorkOrderSyncResult = synchronizationMutex.withLock {
+    ): WorkOrderSyncResult {
+        val ordersEpoch = orderResults.ticket(userId)
+        val messagesEpoch = messageResults.ticket(userId)
+        suspend fun mutate(block: suspend () -> Unit) = synchronizationMutex.withLock {
+            check(ordersEpoch != null && ordersEpoch == orderResults.ticket(userId) && messagesEpoch != null && messagesEpoch == messageResults.ticket(userId)) { "目录已清理，停止同步" }
+            block()
+        }
+        return accountLock(userId).withLock {
         searchIndex.ensureReady()
-        workOrderSearchCache.clear()
-        messageSearchCache.clear()
         val now = System.currentTimeMillis()
         var state = dao.state(userId) ?: WorkOrderCatalogStateEntity(userId, 0, 0, 0)
         if (!forceVersionCheck && state.checkedAtEpochMillis > 0 && now - state.checkedAtEpochMillis < VERSION_CHECK_INTERVAL_MILLIS) {
@@ -132,91 +160,41 @@ class RoomWorkOrderRepository @Inject constructor(
         }
         var refreshed = false
         val limits = runtimePolicyProvider.policy.value
-        val pendingRecords = mutableListOf<WorkOrderCacheEntity>()
-        val pendingMessages = mutableListOf<WechatMessageCacheEntity>()
-        val removedRecordIds = mutableListOf<Long>()
-        val removedMessageIds = mutableListOf<Long>()
-        var replaceWorkOrders = false
-        var replaceMessages = false
+        val auth = bearer(accessToken)
         if (limits.workOrderResultLimit > 0) {
-            val remoteVersion = targetWorkOrderRevision ?: api.catalogVersion(bearer(accessToken)).catalogVersion
-            var afterVersion = state.catalogVersion
-            var afterId = 0L
-            var hasMore = afterVersion < remoteVersion
-            while (hasMore) {
-                val page = api.changes(bearer(accessToken), afterVersion, afterId, remoteVersion, PAGE_SIZE)
-                if (page.fullSyncRequired) {
-                    pendingRecords.clear()
-                    removedRecordIds.clear()
-                    replaceWorkOrders = true
-                    var fullAfterId = 0L
-                    do {
-                        val fullPage = api.fullWorkOrderCatalog(bearer(accessToken), fullAfterId, remoteVersion, PAGE_SIZE)
-                        check(fullPage.catalogVersion == remoteVersion) { "微信车单全量目录版本发生变化" }
-                        pendingRecords += fullPage.records.map { it.toDomain().toEntity(userId, gson, now, now) }
-                        fullAfterId = fullPage.nextAfterId ?: fullAfterId
-                    } while (fullPage.hasMore)
-                    refreshed = true
-                    break
-                }
-                if (page.records.isNotEmpty()) {
-                    pendingRecords += page.records.map { it.toDomain().toEntity(userId, gson, now, now) }
-                    refreshed = true
-                }
-                removedRecordIds += page.tombstones.map { it.entityId }
-                afterVersion = page.nextVersion
-                afterId = page.nextId
-                hasMore = page.hasMore
+            val target = targetWorkOrderRevision ?: api.catalogVersion(auth).catalogVersion
+            refreshed = syncCatalogSnapshot(state.catalogVersion, target, state.orderGeneration,
+                changes = { v, id -> api.changes(auth, v, id, target, PAGE_SIZE).let { p ->
+                    CatalogDelta(p.catalogVersion, p.nextVersion, p.nextId, p.hasMore, p.fullSyncRequired, p.records, p.tombstones.map { it.entityId })
+                } }, full = { id -> api.fullWorkOrderCatalog(auth, id, target, PAGE_SIZE).let { CatalogPage(it.catalogVersion, it.nextAfterId, it.hasMore, it.records) } },
+                idOf = WorkOrderDto::id, discardOthers = { mutate { dao.discardOtherOrders(userId, it) } },
+                cloneActive = { mutate { dao.cloneOrders(userId, state.orderGeneration, it) } },
+            ) { gen, rows, removed, publish ->
+                val next = if (publish) state.copy(orderGeneration = gen, catalogVersion = target, checkedAtEpochMillis = 0) else null
+                val entities = rows.map { it.toDomain().toEntity(userId, gson, now, now).copy(generation = gen) }
+                mutate { dao.orderPage(userId, gen, entities, removed, next) }
+                if (next != null) state = next
             }
-            state = state.copy(catalogVersion = remoteVersion)
         }
         if (limits.wechatMessageResultLimit > 0) {
-            var afterVersion = state.messageCatalogVersion
-            var afterId = 0L
-            var remoteMessageVersion = targetMessageRevision ?: afterVersion
-            do {
-                val targetRevision = if (remoteMessageVersion > afterVersion) remoteMessageVersion else api.catalogVersion(bearer(accessToken)).catalogVersion
-                val page = api.messageChanges(bearer(accessToken), afterVersion, afterId, targetRevision, PAGE_SIZE)
-                remoteMessageVersion = page.catalogVersion
-                if (page.fullSyncRequired) {
-                    pendingMessages.clear()
-                    removedMessageIds.clear()
-                    replaceMessages = true
-                    var fullAfterId = 0L
-                    do {
-                        val fullPage = api.fullMessageCatalog(bearer(accessToken), fullAfterId, targetRevision, PAGE_SIZE)
-                        check(fullPage.catalogVersion == targetRevision) { "聊天记录全量目录版本发生变化" }
-                        pendingMessages += fullPage.records.map { dto ->
-                            dto.toDomain().toEntity(userId, gson, dto.catalogRevision, now, now)
-                        }
-                        fullAfterId = fullPage.nextAfterId ?: fullAfterId
-                    } while (fullPage.hasMore)
-                    remoteMessageVersion = targetRevision
-                    refreshed = true
-                    break
-                }
-                if (page.records.isNotEmpty()) {
-                    pendingMessages += page.records.map { dto ->
-                        dto.toDomain().toEntity(userId, gson, dto.catalogRevision, now, now)
-                    }
-                    refreshed = true
-                }
-                removedMessageIds += page.tombstones.map { it.entityId }
-                afterVersion = page.nextVersion
-                afterId = page.nextId
-            } while (page.hasMore)
-            state = state.copy(messageCatalogVersion = remoteMessageVersion)
+            val target = targetMessageRevision ?: api.catalogVersion(auth).catalogVersion
+            val changed = syncCatalogSnapshot(state.messageCatalogVersion, target, state.messageGeneration,
+                changes = { v, id -> api.messageChanges(auth, v, id, target, PAGE_SIZE).let { p ->
+                    CatalogDelta(p.catalogVersion, p.nextVersion, p.nextId, p.hasMore, p.fullSyncRequired, p.records, p.tombstones.map { it.entityId })
+                } }, full = { id -> api.fullMessageCatalog(auth, id, target, PAGE_SIZE).let { CatalogPage(it.catalogVersion, it.nextAfterId, it.hasMore, it.records) } },
+                idOf = WechatMessageDto::id, discardOthers = { mutate { dao.discardOtherMessages(userId, it) } },
+                cloneActive = { mutate { dao.cloneMessages(userId, state.messageGeneration, it) } },
+            ) { gen, rows, removed, publish ->
+                val next = if (publish) state.copy(messageGeneration = gen, messageCatalogVersion = target, checkedAtEpochMillis = 0) else null
+                val entities = rows.map { it.toDomain().toEntity(userId, gson, it.catalogRevision, now, now).copy(generation = gen) }
+                mutate { dao.messagePage(userId, gen, entities, removed, next) }
+                if (next != null) state = next
+            }
+            refreshed = refreshed || changed
         }
-        dao.applyCatalogSync(
-            records = pendingRecords,
-            messages = pendingMessages,
-            removedRecordIds = removedRecordIds.distinct(),
-            removedMessageIds = removedMessageIds.distinct(),
-            replaceWorkOrders = replaceWorkOrders,
-            replaceMessages = replaceMessages,
-            state = state.copy(checkedAtEpochMillis = now),
-        )
+        mutate { dao.updateState(state.copy(checkedAtEpochMillis = now)) }
         WorkOrderSyncResult(refreshed, state.catalogVersion, state.messageCatalogVersion)
+        }
     }
 
     override suspend fun synchronizeAttachmentManifest(accessToken: String, userId: Long): AttachmentManifestSyncResult =
@@ -501,9 +479,10 @@ class RoomWorkOrderRepository @Inject constructor(
     override suspend fun getCachedWorkOrder(userId: Long, recordId: Long): WorkOrder? = dao.get(userId, recordId)?.let(::decodeWorkOrder)
 
     override suspend fun refreshWorkOrder(accessToken: String, userId: Long, recordId: Long): WorkOrder {
+        val ticket = writeTicket(userId, true)
         val record = api.detail(bearer(accessToken), recordId).toDomain()
         val now = System.currentTimeMillis()
-        dao.upsert(listOf(record.toEntity(userId, gson, now, now)))
+        guardedWrite(userId, true, ticket) { gen -> dao.upsert(listOf(record.toEntity(userId, gson, now, now).copy(generation = gen))) }
         return record
     }
 
@@ -639,16 +618,24 @@ class RoomWorkOrderRepository @Inject constructor(
     override suspend fun clear(userId: Long?) = synchronizationMutex.withLock {
         attachmentManifestMutex.withLock {
             attachmentDownloadMutex.withLock {
-                if (userId == null) dao.clearAll() else dao.clear(userId)
+                orderResults.invalidate(userId) {
+                    messageResults.invalidate(userId) {
+                        if (userId == null) dao.clearAll() else dao.clear(userId)
+                    }
+                }
                 attachmentCacheRepository.clear(userId)
                 Unit
             }
         }
     }
 
-    override suspend fun clearWorkOrders(userId: Long) = dao.revokeWorkOrders(userId)
+    override suspend fun clearWorkOrders(userId: Long) = synchronizationMutex.withLock {
+        orderResults.invalidate(userId) { dao.revokeWorkOrders(userId) }
+    }
 
-    override suspend fun clearMessages(userId: Long) = dao.revokeMessages(userId)
+    override suspend fun clearMessages(userId: Long) = synchronizationMutex.withLock {
+        messageResults.invalidate(userId) { dao.revokeMessages(userId) }
+    }
 
     override suspend fun clearAttachmentCache(userId: Long) = attachmentManifestMutex.withLock {
         attachmentDownloadMutex.withLock {
@@ -660,6 +647,26 @@ class RoomWorkOrderRepository @Inject constructor(
     override suspend fun clearDeviceAttachmentFiles() = attachmentManifestMutex.withLock {
         attachmentDownloadMutex.withLock {
             attachmentCacheRepository.clearSharedFiles()
+        }
+    }
+
+    private suspend fun <T> searchEpochCache(
+        cache: EpochSearchResultCache<T>,
+        userId: Long,
+        revision: suspend () -> Long,
+        keyword: String,
+        limit: Int,
+        metricKind: SearchMetricKind,
+        queryNormalizeMs: Long,
+        loader: suspend () -> LocalSearchQueryResult<T>,
+    ): List<T> {
+        val startedAt = SystemClock.elapsedRealtime()
+        return cache.search(userId, keyword, limit, revision, onHit = { cached ->
+            recordSearchMetric(metricKind, SystemClock.elapsedRealtime() - startedAt, queryNormalizeMs, cached.size, true, searchIndex.ftsAvailable)
+        }) {
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { loader() }
+            recordSearchMetric(metricKind, SystemClock.elapsedRealtime() - startedAt, queryNormalizeMs, loaded.results.size, false, loaded.ftsUsed, loaded.sqlMs, loaded.summaryMappingMs)
+            loaded.results
         }
     }
 
@@ -710,51 +717,8 @@ class RoomWorkOrderRepository @Inject constructor(
     }
 }
 
-private class SearchResultCache<T>(private val capacity: Int) {
-    private val values = object : LinkedHashMap<String, T>(capacity, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > capacity
-    }
-
-    @Synchronized
-    fun get(key: String): T? = values[key]
-
-    @Synchronized
-    fun put(key: String, value: T) {
-        values[key] = value
-    }
-
-    @Synchronized
-    fun clear() = values.clear()
-}
-
-private suspend fun <T> searchCache(
-    cache: SearchResultCache<List<T>>,
-    userId: Long,
-    keyword: String,
-    limit: Int,
-    revision: Long,
-    kind: SearchMetricKind,
-    queryNormalizeMs: Long,
-    ensureIndex: () -> Unit,
-    ftsEnabled: () -> Boolean,
-    loader: suspend () -> LocalSearchQueryResult<T>,
-): List<T> {
-    ensureIndex()
-    val key = "$userId|$revision|${keyword.trim().uppercase()}|$limit"
-    val startedAt = SystemClock.elapsedRealtime()
-    cache.get(key)?.let { cached ->
-        recordSearchMetric(kind, elapsed = SystemClock.elapsedRealtime() - startedAt, queryNormalizeMs = queryNormalizeMs, resultCount = cached.size, cacheHit = true, ftsEnabled = ftsEnabled())
-        return cached
-    }
-    return loader().let { loaded ->
-        val elapsed = SystemClock.elapsedRealtime() - startedAt
-        cache.put(key, loaded.results)
-        recordSearchMetric(kind, elapsed = elapsed, queryNormalizeMs = queryNormalizeMs, resultCount = loaded.results.size, cacheHit = false, ftsEnabled = loaded.ftsUsed, sqlMs = loaded.sqlMs, summaryMappingMs = loaded.summaryMappingMs)
-        loaded.results
-    }
-}
-
 private enum class SearchMetricKind { WORK_ORDER, WECHAT_MESSAGE }
+
 
 private fun recordSearchMetric(kind: SearchMetricKind, elapsed: Long, queryNormalizeMs: Long, resultCount: Int, cacheHit: Boolean, ftsEnabled: Boolean, sqlMs: Long = elapsed, summaryMappingMs: Long = 0) {
     LocalSearchMetricsRecorder.record(
@@ -985,6 +949,11 @@ private fun WechatMessageDto.toDomain() = WechatMessage(
     },
 )
 
+internal fun workOrderLatestGroupKey(userId: Long, sourceKey: String, orderYear: Int, orderNumber: String?, recordId: Long): String =
+    orderNumber?.trim()?.takeIf(String::isNotEmpty)
+        ?.let { listOf(userId, sourceKey, orderYear, it).joinToString("|") }
+        ?: "record|$userId|$recordId"
+
 private fun WorkOrder.toEntity(userId: Long, gson: Gson, cachedAt: Long, lastValidatedAt: Long) = WorkOrderCacheEntity(
     userId = userId,
     recordId = id,
@@ -1005,7 +974,7 @@ private fun WorkOrder.toEntity(userId: Long, gson: Gson, cachedAt: Long, lastVal
     senderGroupNickname = senderGroupNickname,
     displayName = displayName,
     searchableText = listOfNotNull(orderNumber, rawPlate, normalizedPlate, rawContent).joinToString("").uppercase().replace(Regex("[\\s，。；：、,.;:()（）【】\\[\\]_-]+"), ""),
-    latestGroupKey = listOf(userId, sourceKey, orderYear, orderNumber.orEmpty()).joinToString("|"),
+    latestGroupKey = workOrderLatestGroupKey(userId, sourceKey, orderYear, orderNumber, id),
     displaySummary = listOfNotNull(orderNumber, rawPlate, sourceName, rawValidTime, location).joinToString(" · "),
     catalogRevision = catalogRevision,
     cachedAt = cachedAt,

@@ -39,3 +39,10 @@
 .profile-dialog-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
 @media (max-width: 400px) { .profile-identity { gap: 12px; padding: 20px 14px; } .profile-identity .avatar { width: 64px; height: 64px; flex-basis: 64px; } .profile-identity h2 { font-size: 21px; } }
 @media (prefers-color-scheme: dark) { .profile-menu-row { background: #182d26; color: #dbebe2; } .profile-menu-row:hover { background: #243b31; } .profile-menu-icon { background: #294739; } .glass-dialog.profile-dialog, .profile-dialog .glass-dialog-heading, .profile-save-row { background: #182d26; color: #dbebe2; } .profile-account-form label, .profile-account-form legend { color: #dbebe2; } .profile-account-form .profile-account-input { background: #233a30; color: #edf6f0; border-color: #91b09f; } .profile-account-input::placeholder { color: #b1c7b9; } .profile-account-form .profile-account-input:disabled { background: #2c4035; color: #b1c7b9; } .profile-account-input:-webkit-autofill { -webkit-text-fill-color: #edf6f0; box-shadow: 0 0 0 1000px #233a30 inset; } }
+
+.profile-page{gap:var(--page-space);min-width:0}
+.profile-identity,.glass-dialog.profile-dialog{border-radius:var(--page-radius)}
+.profile-menu{border:1px solid var(--line);border-radius:var(--page-radius);overflow:hidden}
+.profile-menu-row{min-height:64px;font-size:1rem}
+.profile-menu-row:focus-visible{outline-offset:-3px}
+.profile-menu-icon{flex:0 0 48px}

@@ -1,39 +1,41 @@
 import { test, expect } from "@playwright/test";
 
-const baseModules = ["车辆档案", "账号管理", "导入中心", "审计日志"];
-const primaryModules = ["排班规划", "微信同步", "数据访问控制"];
-
-for (const profile of [
-  { username: "普通核验员", role: "USER", isPrimaryAdministrator: false },
-  { username: "其他管理员", role: "ADMIN", isPrimaryAdministrator: true },
-  { username: "admin", role: "ADMIN" },
-  { username: "admin", role: "USER", isPrimaryAdministrator: true },
-]) {
-  test(`工作台模块分级可见：${profile.username}，${profile.role}`, async ({ page }) => {
-    await page.route("**/auth/web-refresh", route => route.fulfill({ json: { accessToken: "test-token" } }));
-    await page.route("**/auth/profile", route => route.fulfill({ json: { id: 1, ...profile } }));
-    let requests = 0;
+for (const [label, role, grants, status] of [
+  ["普通用户", "USER", {}, 200],
+  ["普通管理员", "ADMIN", { canReadUsers: false, canReadAudit: false }, 200],
+  ["旧响应", "ADMIN", {}, 200],
+  ["仅账号", "ADMIN", { canReadUsers: true }, 200],
+  ["仅审计", "ADMIN", { canReadAudit: true }, 200],
+  ["超级管理员", "SUPER_ADMIN", { canReadUsers: true, canReadAudit: true }, 200],
+  ["权限读取失败", "SUPER_ADMIN", {}, 503],
+] as const) {
+  test(`工作台入口按有效权限显示：${label}`, async ({ page }) => {
+    await page.route("**/auth/web-refresh", route => route.fulfill({ json: { accessToken: "test" } }));
+    await page.route("**/auth/profile", route => route.fulfill({ json: { id: 1, username: "admin", role } }));
+    const requests: string[] = [];
     await page.route("http://127.0.0.1:4175/admin/**", route => {
-      requests++;
-      // 概览返回的标识不能改变会话中用户名及角色定义的权限。
-      return route.fulfill({ json: { isPrimaryAdministrator: true } });
+      const path = new URL(route.request().url()).pathname;
+      requests.push(path);
+      return path === "/admin/dashboard-summary" ? route.fulfill({ status, json: grants }) : route.fulfill({ json: { items: [], total: 0 } });
     });
+    const summary = role === "USER" ? null : page.waitForResponse(r => new URL(r.url()).pathname === "/admin/dashboard-summary");
     await page.goto("admin");
     await expect(page.locator(".app-shell")).toBeVisible();
-    const isAdmin = profile.role === "ADMIN";
-    const isPrimary = isAdmin && profile.username === "admin";
-    await expect(page.locator(".bottom-nav button").filter({ hasText: /^管理$/ })).toHaveCount(isAdmin ? 1 : 0);
-    if (!isAdmin) {
+    if (!summary) {
       await expect(page.locator(".admin-page")).toHaveCount(0);
-      expect(requests).toBe(0);
+      expect(requests).toEqual([]);
       return;
     }
-    const grid = page.locator(".admin-module-grid");
-    await expect(grid).toBeVisible();
-    await expect(grid.locator(".admin-module-card strong")).toHaveText(isPrimary ? [...baseModules, ...primaryModules] : baseModules);
-    await expect(page.locator(".admin-tabs").getByRole("button", { name: "微信同步", exact: true })).toHaveCount(isPrimary ? 1 : 0);
-    for (const title of primaryModules) {
-      await expect(grid.getByRole("button", { name: new RegExp(title) })).toHaveCount(isPrimary ? 1 : 0);
+    await summary;
+    const modules = ["车辆档案", ...("canReadUsers" in grants && grants.canReadUsers ? ["账号管理"] : []), "导入中心", ...("canReadAudit" in grants && grants.canReadAudit ? ["审计日志"] : []), ...(role === "SUPER_ADMIN" ? ["排班规划", "微信同步", "数据访问控制"] : [])];
+    await expect(page.locator(".admin-module-card strong")).toHaveText(modules);
+    await expect(page.locator(".admin-tabs button")).toHaveText(["概览", ...modules]);
+    expect(requests.filter(path => path !== "/admin/dashboard-summary")).toEqual([]);
+    for (const [name, path] of [["账号管理", "/admin/users"], ["审计日志", "/admin/audit"]]) {
+      if (!modules.includes(name)) continue;
+      await page.locator(".admin-module-card").filter({ hasText: name }).click();
+      await expect.poll(() => requests.includes(path)).toBe(true);
+      await page.locator(".admin-tabs").getByRole("button", { name: "概览" }).click();
     }
   });
 }

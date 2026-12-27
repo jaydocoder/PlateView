@@ -8,4 +8,10 @@ export const adminModules = [
   { title: "数据访问控制", tone: "amber", primary: true },
 ] as const;
 
-export const visibleAdminModules = (primary: boolean) => adminModules.filter(module => !module.primary || primary);
+export type AdminReadAccess = { canReadUsers?: boolean; canReadAudit?: boolean };
+
+export const visibleAdminModules = (primary: boolean, access: AdminReadAccess | null) => adminModules.filter(module => {
+  if (module.title === "账号管理") return access?.canReadUsers === true;
+  if (module.title === "审计日志") return access?.canReadAudit === true;
+  return !module.primary || primary;
+});

@@ -270,7 +270,7 @@ internal class VehicleQueryService(
             vehicleType = get("vehicle_type", String::class.java),
             status = get("status", String::class.java)!!,
             attributes = Json.parseToJsonElement(get("attributes", String::class.java)!!).jsonObject,
-            residentProfile = if (get("resident_profile_id", Long::class.java) == null) null else ResidentVehicleProfile(
+            residentProfile = if (category != VehicleCategory.RESIDENT || get("resident_profile_id", Long::class.java) == null) null else ResidentVehicleProfile(
                 ownerName = get("owner_name", String::class.java),
                 identityCardNumber = get("identity_card_number", String::class.java),
                 contactPhone = get("contact_phone", String::class.java),

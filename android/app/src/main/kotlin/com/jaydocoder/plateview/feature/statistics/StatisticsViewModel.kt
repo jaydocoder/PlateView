@@ -106,7 +106,7 @@ class StatisticsViewModel @Inject constructor(
             if (delayMillis > 0L) delay(delayMillis)
             val session = sessionProvider.session.first() ?: return@launch
             val filters = _uiState.value
-            val canViewAllStatistics = session.username == "admin" && session.role == "ADMIN"
+            val canViewAllStatistics = session.role == "SUPER_ADMIN"
             val scope = filters.scope.takeIf { it != StatisticsScope.ALL || canViewAllStatistics } ?: StatisticsScope.ME
             val effectiveFilters = filters.copy(
                 scope = scope,
@@ -116,7 +116,7 @@ class StatisticsViewModel @Inject constructor(
                 historyTotal = 0,
                 isHistoryPageLoading = false,
                 historyLoadError = null,
-                isAdministrator = session.role == "ADMIN",
+                isAdministrator = session.role == "ADMIN" || canViewAllStatistics,
                 canViewAllStatistics = canViewAllStatistics,
             )
             _uiState.value = effectiveFilters

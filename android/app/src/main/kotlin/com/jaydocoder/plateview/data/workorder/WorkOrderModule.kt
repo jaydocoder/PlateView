@@ -36,6 +36,7 @@ object WorkOrderDataModule {
             .addMigrations(WORK_ORDER_CACHE_MIGRATION_6_7)
             .addMigrations(WORK_ORDER_CACHE_MIGRATION_7_8)
             .addMigrations(WORK_ORDER_CACHE_MIGRATION_8_9)
+            .addMigrations(WORK_ORDER_CACHE_MIGRATION_9_10, WORK_ORDER_CACHE_MIGRATION_10_11)
             .build()
 
     @Provides
@@ -110,6 +111,25 @@ internal val WORK_ORDER_CACHE_MIGRATION_8_9 = object : Migration(8, 9) {
             db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS `work_order_search_fts` USING fts5(searchableText, content='work_order_cache', content_rowid='rowid', tokenize='trigram')")
             db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS `wechat_message_search_fts` USING fts5(searchableText, content='wechat_message_cache', content_rowid='rowid', tokenize='trigram')")
         }
+    }
+}
+
+internal val WORK_ORDER_CACHE_MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        val whitespace = Char.MIN_VALUE.rangeTo(Char.MAX_VALUE).filter(Char::isWhitespace).joinToString("")
+        db.execSQL("""
+            UPDATE work_order_cache SET latestGroupKey = CASE
+                WHEN trim(coalesce(orderNumber, ''), ?) = '' THEN 'record|' || userId || '|' || recordId
+                ELSE userId || '|' || sourceKey || '|' || orderYear || '|' || trim(orderNumber, ?)
+            END
+        """.trimIndent(), arrayOf(whitespace, whitespace))
+        db.execSQL("""
+            UPDATE work_order_cache SET isLatest = recordId = (
+                SELECT n.recordId FROM work_order_cache n
+                WHERE n.userId = work_order_cache.userId AND n.latestGroupKey = work_order_cache.latestGroupKey
+                ORDER BY n.sentAt DESC, n.recordId DESC LIMIT 1
+            )
+        """.trimIndent())
     }
 }
 

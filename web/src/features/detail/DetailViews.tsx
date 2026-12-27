@@ -15,7 +15,22 @@ export function VehicleDetailPage({ detail, onBack }: { detail: VehicleDetail; o
   const vehicleFields = [hasDetailValue(detail.vehicleType) ? ["车辆类型", String(detail.vehicleType)] as [string, string] : null, ...attributes].filter((item): item is [string, string] => item !== null);
   const plateColor = detail.plateColor || attributesMap.plateColor || attributesMap["车牌颜色"];
   const category = String(detail.category || "");
-  return <section className="page detail-page"><button className="back-button" onClick={onBack}><ArrowLeft size={16} />车辆详情</button><div className="vehicle-detail-cover"><div className="vehicle-detail-overlay"><PlateBadge plate={String(detail.plateNumber || "未知车牌")} color={plateColor} /><strong className={`vehicle-category ${categoryTone(category)}`}>{String(detail.categoryLabel || categoryLabels[category] || "车辆档案")}</strong><VehicleStatus status={String(detail.status || "ACTIVE")} /></div></div>{detail.status !== "ACTIVE" && <div className={`risk-banner ${String(detail.status).toLowerCase()}`}><VehicleStatus status={String(detail.status)} /><span>{String(detail.status) === "STRICT_CHECK" ? "该车辆需严查后再放行" : String(detail.status) === "BLACKLISTED" ? "该车辆档案已被管理员拉黑" : "该车辆档案当前不可直接放行"}</span></div>}{resident.length > 0 && <DetailGroup title="村民核验信息" fields={resident} />}{longTerm.length > 0 && <DetailGroup title="长期通行资料" fields={longTerm} />}{vehicleFields.length > 0 && <DetailGroup title="车辆信息" fields={vehicleFields} />}</section>;
+  const status = String(detail.status || "ACTIVE");
+  return <section className="page detail-page vehicle-detail-page">
+    <button type="button" className="back-button" onClick={onBack}><ArrowLeft size={16} />车辆详情</button>
+    <header className="vehicle-detail-identity">
+      <div className="vehicle-detail-cover" aria-hidden="true" />
+      <div className="vehicle-detail-summary">
+        <h2><PlateBadge plate={String(detail.plateNumber || "未知车牌")} color={plateColor} /></h2>
+        <strong className={`vehicle-category ${categoryTone(category)}`}>{String(detail.categoryLabel || categoryLabels[category] || "车辆档案")}</strong>
+        <VehicleStatus status={status} />
+      </div>
+    </header>
+    {status !== "ACTIVE" && <div className={`risk-banner ${status.toLowerCase()}`}><VehicleStatus status={status} /><span>{status === "STRICT_CHECK" ? "该车辆需严查后再放行" : status === "BLACKLISTED" ? "该车辆档案已被管理员拉黑" : "该车辆档案当前不可直接放行"}</span></div>}
+    {resident.length > 0 && <DetailGroup title="村民核验信息" fields={resident} />}
+    {longTerm.length > 0 && <DetailGroup title="长期通行资料" fields={longTerm} />}
+    {vehicleFields.length > 0 && <DetailGroup title="车辆信息" fields={vehicleFields} />}
+  </section>;
 }
 
 export function WorkOrderDetailPage({ detail, onBack }: { detail: WorkOrder; onBack: () => void }) {

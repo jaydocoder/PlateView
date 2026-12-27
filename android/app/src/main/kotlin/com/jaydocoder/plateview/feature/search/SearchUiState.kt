@@ -17,7 +17,7 @@ data class SearchUiState(
     val workOrderSectionState: SearchSectionState = SearchSectionState.Idle,
     val wechatMessageSectionState: SearchSectionState = SearchSectionState.Idle,
     val history: List<SearchHistoryItem> = emptyList(),
-    val freshnessLabel: String = "正在确认最新数据",
+    val freshnessLabel: String? = null,
     val dataConfirmed: Boolean = false,
     val wechatSyncHealth: WechatSyncHealth? = null,
 )

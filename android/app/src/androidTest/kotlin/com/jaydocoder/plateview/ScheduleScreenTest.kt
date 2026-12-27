@@ -1,6 +1,11 @@
 package com.jaydocoder.plateview
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -35,6 +40,26 @@ import org.junit.Test
 
 class ScheduleScreenTest {
     @get:Rule val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun 深色大字排班可滚动查看长姓名() {
+        val first = LocalDate.of(2026, 8, 31)
+        val last = first.plusDays(6)
+        val person = SchedulePerson(3, "fixture", "测试人员阿依古丽·阿不都热依木")
+        composeRule.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 2f)) {
+                PlateViewTheme(useDarkTheme = true) {
+                    ScheduleScreen(
+                        state = ScheduleUiState(week = ScheduleWeek(first, 6, listOf(ScheduleShift(last, ScheduleShiftType.MORNING, listOf(person)))), loading = false, currentUserId = 3),
+                        onPreviousWeek = {}, onNextWeek = {}, onToday = {}, onWeekNumber = {},
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("schedule_week_list").performScrollToNode(hasText(person.realName))
+        composeRule.onNodeWithText(person.realName).assertIsDisplayed()
+    }
 
     @Test
     fun 周表显示七天且小夜班无需额外滚动即可查看() {
@@ -136,6 +161,21 @@ class ScheduleScreenTest {
         composeRule.onNodeWithText("停用").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("编辑模板").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("选择应用日期").assertIsDisplayed()
+    }
+
+    @Test
+    fun 模板加载失败与真正空态互斥() {
+        val state = androidx.compose.runtime.mutableStateOf(SchedulePlannerState(loading = false, error = "无法加载排班模板。诊断编号：fixture-202"))
+        composeRule.setContent {
+            PlateViewTheme(useDarkTheme = true) {
+                SchedulePlannerScreen(state.value, {}, {}, {}, {}, {}, {}, { _, _, _ -> }, {})
+            }
+        }
+        composeRule.onNodeWithText("诊断编号：fixture-202", substring = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("还没有排班模板", substring = true).assertCountEquals(0)
+        Thread.sleep(500) // 为隔离录屏保留失败画面。
+        composeRule.runOnIdle { state.value = state.value.copy(error = null) }
+        composeRule.onNodeWithText("还没有排班模板。可新建一个模板。").assertIsDisplayed()
     }
 
     @Test

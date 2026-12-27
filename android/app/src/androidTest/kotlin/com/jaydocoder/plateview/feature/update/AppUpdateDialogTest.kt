@@ -33,11 +33,11 @@ class AppUpdateDialogTest {
             }
         }
 
-        composeRule.onNodeWithText("发现新版本").assertExists()
+        composeRule.onNodeWithText("有可用更新").assertExists()
         composeRule.onNodeWithText("当前版本 v${BuildConfig.VERSION_NAME}").assertExists()
         composeRule.onNodeWithText("最新版本 v0.3.3").assertExists()
         composeRule.onNodeWithText("v0.3.3").assertExists()
-        composeRule.onNodeWithText("在线更新").performClick()
+        composeRule.onNodeWithText("下载更新").performClick()
 
         composeRule.runOnIdle { assertTrue(downloadRequested) }
     }
@@ -88,8 +88,8 @@ class AppUpdateDialogTest {
             }
         }
 
-        composeRule.onNodeWithText("需要更新应用").assertExists()
-        composeRule.onNodeWithText("在线更新").assertExists()
-        composeRule.onAllNodesWithText("稍后处理").assertCountEquals(0)
+        composeRule.onNodeWithText("更新后继续使用").assertExists()
+        composeRule.onNodeWithText("下载更新").assertExists()
+        composeRule.onAllNodesWithText("稍后").assertCountEquals(0)
     }
 }

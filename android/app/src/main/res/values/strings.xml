@@ -4,10 +4,10 @@
     <string name="search_subtitle">景区通行实时核验</string>
     <string name="search_logout">退出登录</string>
     <string name="search_input_label">查询车辆档案</string>
-    <string name="search_awaiting_input">请输入有效查询字符</string>
-    <string name="search_loading">正在查询车辆数据</string>
-    <string name="search_empty">未找到匹配车辆档案</string>
-    <string name="search_service_unavailable">无法连接车辆数据服务</string>
+    <string name="search_awaiting_input">输入车牌号码</string>
+    <string name="search_loading">正在查询车辆</string>
+    <string name="search_empty">未找到匹配车辆。检查车牌后再试。</string>
+    <string name="search_service_unavailable">无法查询车辆。检查网络后再试。</string>
     <string name="search_session_expired">登录状态已失效，请重新登录</string>
     <string name="search_retry">重新查询</string>
     <string name="search_candidates_title">匹配车辆</string>
@@ -21,8 +21,8 @@
     <string name="detail_loading">正在加载车辆详情</string>
     <string name="detail_session_expired">登录状态已失效，请重新登录</string>
     <string name="detail_not_found">未找到该车辆或车辆已停用</string>
-    <string name="detail_service_unavailable">无法加载车辆详情，请检查网络后重试</string>
-    <string name="detail_retry">重新加载</string>
+    <string name="detail_service_unavailable">无法加载车辆详情。检查网络后再试。</string>
+    <string name="detail_retry">重试</string>
     <string name="detail_vehicle_type">车辆类型</string>
     <string name="detail_resident_title">村民核验信息</string>
     <string name="detail_long_term_title">长期车辆通行信息</string>

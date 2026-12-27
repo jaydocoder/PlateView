@@ -65,7 +65,6 @@ import com.jaydocoder.plateview.component.glass.GlassAttachmentSurface
 import com.jaydocoder.plateview.component.glass.GlassDetailHeader
 import com.jaydocoder.plateview.component.glass.GlassDetailInset
 import com.jaydocoder.plateview.component.glass.GlassHistoryItem
-import com.jaydocoder.plateview.component.glass.GlassStatusBadge
 import com.jaydocoder.plateview.component.glass.GlassTopBar
 import com.jaydocoder.plateview.domain.workorder.WorkOrder
 import com.jaydocoder.plateview.domain.workorder.WorkOrderImage
@@ -108,6 +107,7 @@ fun WorkOrderDetailScreen(
         topBar = {
             GlassTopBar(
                 title = { Text("微信车单", fontWeight = FontWeight.Bold) },
+                showEdge = false,
                 navigationIcon = { IconButton(onClick = onNavigateUp) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") } },
             )
         },
@@ -115,10 +115,7 @@ fun WorkOrderDetailScreen(
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(padding)) {
             when {
                 uiState.isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                uiState.error != null -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(uiState.error.message, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = onRetry) { Text("重新加载") }
-                }
+                uiState.error != null -> WechatDetailError(uiState.error, onRetry, Modifier.align(Alignment.Center))
                 uiState.record != null -> WorkOrderContent(uiState, onOpenImage)
             }
         }
@@ -184,6 +181,7 @@ private fun WorkOrderContent(uiState: WorkOrderDetailUiState, onOpenImage: (Work
                 WorkOrderSection("人员信息", Icons.Outlined.Person) {
                     GlassDetailInset(
                         modifier = Modifier.fillMaxWidth().testTag("work_order_people_text"),
+                        color = MaterialTheme.colorScheme.surfaceBright,
                     ) {
                         Text(
                             formatWorkOrderPeople(record.people).joinToString("\n"),
@@ -212,7 +210,7 @@ private fun WorkOrderContent(uiState: WorkOrderDetailUiState, onOpenImage: (Work
                                 onClick = { onOpenImage(image) },
                                 modifier = Modifier.fillMaxWidth().testTag("work_order_image_retry_${image.id}"),
                             ) {
-                                Text("原文件加载失败，重新加载")
+                                Text("无法打开原文件。轻点重试。")
                             }
                         } else {
                             GlassAttachmentSurface(
@@ -293,57 +291,58 @@ private fun WorkOrderHeader(record: WorkOrder, sourceQuery: String) {
     GlassDetailHeader(
         Modifier.fillMaxWidth().testTag("work_order_header"),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1.8f)) {
+        Box {
+            Spacer(Modifier.fillMaxWidth().aspectRatio(1.8f))
             Image(
                 painter = painterResource(R.drawable.vehicle_detail_mountain_road),
                 contentDescription = "景区道路背景",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
             )
             GlassSurface(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
+                    .align(Alignment.TopStart)
                     .padding(14.dp)
                     .testTag("work_order_identity_glass_panel"),
                 shape = RoundedCornerShape(24.dp),
                 elevated = false,
-                color = Color.White,
-                opacity = 0.5f,
+                color = Color.Transparent,
+                sampleBackdrop = false,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("微信车单 · 单号", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                record.orderNumber ?: "未识别",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        GlassStatusBadge(
-                            text = passageState.displayLabel(),
-                            color = when (passageState) {
-                                WorkOrderPassageState.VALID -> MaterialTheme.colorScheme.primaryContainer
-                                WorkOrderPassageState.NOT_STARTED,
-                                WorkOrderPassageState.OUTSIDE_ALLOWED_HOURS,
-                                WorkOrderPassageState.UNKNOWN,
-                                -> MaterialTheme.colorScheme.tertiaryContainer
-                                WorkOrderPassageState.EXPIRED,
-                                WorkOrderPassageState.VOID,
-                                WorkOrderPassageState.AREA_MISMATCH,
-                                -> MaterialTheme.colorScheme.errorContainer
-                                WorkOrderPassageState.AREA_UNKNOWN -> MaterialTheme.colorScheme.tertiaryContainer
-                            },
-                            modifier = Modifier,
-                        )
-                    }
+                Column(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.76f))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     if (plateNumbers.isNotEmpty()) {
                         WorkOrderPlateRow(
                             plateNumbers = plateNumbers,
                             emphasized = plateNumbers.size == 1,
                             modifier = Modifier.testTag("work_order_header_plate_row"),
+                        )
+                    }
+                    Text(
+                        text = "单号 · ${record.orderNumber ?: "未识别"}",
+                        modifier = Modifier.testTag("work_order_header_number"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val colors = MaterialTheme.colorScheme
+                    val (statusColor, statusTextColor) = when (passageState) {
+                        WorkOrderPassageState.VALID -> colors.primaryContainer to colors.onPrimaryContainer
+                        WorkOrderPassageState.EXPIRED,
+                        WorkOrderPassageState.VOID,
+                        WorkOrderPassageState.AREA_MISMATCH,
+                        -> colors.errorContainer to colors.onErrorContainer
+                        else -> colors.tertiaryContainer to colors.onTertiaryContainer
+                    }
+                    Surface(color = statusColor, contentColor = statusTextColor, shape = RoundedCornerShape(50)) {
+                        Text(
+                            passageState.displayLabel(),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelMedium,
                         )
                     }
                 }
@@ -423,7 +422,10 @@ private fun WorkOrderSection(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     content: @Composable () -> Unit,
 ) {
-    com.jaydocoder.plateview.component.glass.GlassDetailBlock(Modifier.fillMaxWidth()) {
+    com.jaydocoder.plateview.component.glass.GlassDetailBlock(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceBright,
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
@@ -438,6 +440,7 @@ private fun WorkOrderSection(
 @Composable
 private fun WorkOrderField(label: String, value: String, modifier: Modifier = Modifier) {
     GlassDetailInset(
+        color = MaterialTheme.colorScheme.surfaceBright,
         modifier = modifier.fillMaxWidth().testTag("work_order_field_$label"),
     ) {
         Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

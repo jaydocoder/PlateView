@@ -8,6 +8,7 @@ import com.jaydocoder.plateview.domain.vehicle.VehicleCacheRepository
 import com.jaydocoder.plateview.domain.vehicle.VehicleCandidate
 import com.jaydocoder.plateview.domain.vehicle.VehicleDetail
 import com.jaydocoder.plateview.domain.vehicle.VehicleRepository
+import com.jaydocoder.plateview.domain.vehicle.withCategorySafeProfiles
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.sync.Mutex
@@ -17,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 class RoomVehicleCacheRepository @Inject constructor(
     private val dao: VehicleCacheDao,
     private val vehicleRepository: VehicleRepository,
+    private val searchIndex: VehicleSearchIndex,
 ) : VehicleCacheRepository {
     private val synchronizationMutexes = mutableMapOf<Long, Mutex>()
     private val synchronizationMutexGuard = Mutex()
@@ -24,9 +26,8 @@ class RoomVehicleCacheRepository @Inject constructor(
 
     override suspend fun search(userId: Long, normalizedKeyword: String): List<VehicleCandidate> = search(userId, normalizedKeyword, 8)
 
-    override suspend fun search(userId: Long, normalizedKeyword: String, limit: Int): List<VehicleCandidate> = dao
-        .searchCandidates(userId, normalizedKeyword, limit.coerceIn(1, 50))
-        .map(VehicleSnapshotCacheEntity::toCandidate)
+    override suspend fun search(userId: Long, normalizedKeyword: String, limit: Int): List<VehicleCandidate> =
+        searchIndex.search(userId, normalizedKeyword, limit)
 
     override suspend fun synchronizeCatalog(
         accessToken: String,
@@ -115,7 +116,9 @@ class RoomVehicleCacheRepository @Inject constructor(
         ?.takeIf(VehicleSnapshotCacheEntity::detailAccessible)
         ?.let { entity ->
         CachedVehicleDetail(
-            vehicle = gson.fromJson(entity.detailJson, VehicleDetail::class.java).copy(detailAccessible = true),
+            vehicle = gson.fromJson(entity.detailJson, VehicleDetail::class.java)
+                .withCategorySafeProfiles()
+                .copy(detailAccessible = true),
             cachedAtEpochMillis = dao.getCatalogState(userId)?.updatedAtEpochMillis ?: 0L,
         )
     }

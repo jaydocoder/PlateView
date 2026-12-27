@@ -45,7 +45,7 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch {
             authRepository.session.collectLatest { session ->
                 if (session == null) return@collectLatest
-                _uiState.value = _uiState.value.copy(username = session.username, roleLabel = if (session.role == "ADMIN") "管理员" else "普通用户")
+                _uiState.value = _uiState.value.copy(username = session.username, roleLabel = when (session.role) { "SUPER_ADMIN" -> "超级管理员"; "ADMIN" -> "管理员"; else -> "普通用户" })
                 launch {
                     runCatching { avatarRepository.synchronize(session) }
                         .onFailure(Throwable::rethrowIfCancellation)

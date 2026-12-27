@@ -46,7 +46,7 @@ class StatisticsAccessPolicyTest {
             )
         }
 
-        assertEquals("仅admin账号可以查看全员统计", error.message)
+        assertEquals("没有查看全员统计的权限", error.message)
     }
 
     @Test

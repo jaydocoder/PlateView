@@ -83,6 +83,23 @@ class VehicleQueryServicePostgresTest {
         assertEquals(4, fullPage.items.size)
     }
 
+    @Test
+    fun `非村民车辆没有 resident_profile 时详情不应合成村民资料`() {
+        val actor = insertUser()
+        val vehicleId = insertVehicle("新H00001", "SCENIC_UNIT", "ACTIVE", actor)
+        connection.prepareStatement(
+            "INSERT INTO long_term_profiles (vehicle_id, organization_name, pass_holder, passage_details, remarks) VALUES (?, '景区单位', '测试持有人', '日常巡查', '制式车辆')",
+        ).use { statement ->
+            statement.setLong(1, vehicleId)
+            statement.executeUpdate()
+        }
+
+        val detail = service.findDetail(vehicleId, VehicleAccessScope.fullAccess())!!
+        assertEquals(VehicleCategory.SCENIC_UNIT, detail.category)
+        assertNull(detail.residentProfile, "没有 resident_profiles 关联的景区单位车不应显示村民核验信息")
+        assertNotNull(detail.longTermProfile)
+    }
+
     private fun insertUser(): Long =
         connection.prepareStatement(
             "INSERT INTO users (username, password_hash, role, status) VALUES ('vehicle-actor', 'hash', 'ADMIN', 'ACTIVE') RETURNING id",

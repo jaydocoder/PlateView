@@ -61,6 +61,8 @@ data class AdminDashboardSummary(
     val userCount: Int,
     val importBatchCount: Int,
     val isPrimaryAdministrator: Boolean,
+    val canReadUsers: Boolean = false,
+    val canReadAudit: Boolean = false,
     val showSchedulePlanner: Boolean,
     val showWechatSync: Boolean,
     val updatedAt: String,

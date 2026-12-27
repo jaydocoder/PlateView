@@ -1,6 +1,7 @@
 package com.jaydocoder.plateview
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -86,7 +87,7 @@ class ProfileScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("系统更新").performClick()
+        composeRule.onNodeWithText("软件更新").performClick()
         composeRule.runOnIdle { assertEquals(1, updateChecks) }
     }
 
@@ -113,6 +114,31 @@ class ProfileScreenTest {
         composeRule.onAllNodesWithText("账户操作").assertCountEquals(0)
         composeRule.onAllNodesWithText("检查并下载最新版本").assertCountEquals(0)
         composeRule.onAllNodesWithText("切换账号").assertCountEquals(0)
+    }
+
+    @Test
+    fun 账号保存失败保留编辑页和诊断编号并可返回() {
+        val state = mutableStateOf(adminState())
+        composeRule.setContent {
+            PlateViewTheme {
+                ProfileScreen(
+                    state = state.value, onNavigateUp = {}, onOpenAdmin = {}, onCheckForUpdate = {},
+                    onLogout = {}, onUploadAvatar = {}, onDeleteAvatar = {},
+                    onSaveProfile = { _, _, _ ->
+                        state.value = state.value.copy(error = "无法保存用户名。请重试。\n诊断编号：fixture-201")
+                    },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("编辑账号资料").performClick()
+        composeRule.onNodeWithText("用户名").performClick()
+        composeRule.onNodeWithTag("profile_save").performClick()
+        composeRule.onNodeWithText("修改用户名").assertIsDisplayed()
+        composeRule.onNodeWithText("诊断编号：fixture-201", substring = true).assertIsDisplayed()
+        Thread.sleep(500) // 为隔离录屏保留错误画面。
+        composeRule.onNodeWithContentDescription("返回账号资料").performClick()
+        composeRule.onNodeWithContentDescription("返回我的页面").performClick()
+        composeRule.onNodeWithTag("profile_top_bar").assertIsDisplayed()
     }
 
     private fun adminState() = ProfileUiState(

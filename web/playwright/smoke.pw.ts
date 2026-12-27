@@ -30,7 +30,7 @@ test("管理员可打开按设计呈现的新增账号弹窗并看到用户头�
   await page.route("**/auth/profile", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: 1, username: "test-admin", role: "ADMIN", scheduleEnabled: true, hasAvatar: true, avatarVersion: 1 }) }));
   await page.route("**/auth/avatar", route => route.fulfill({ status: 200, contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="#276b52"/></svg>' }));
   await page.route("**/work-orders/status", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sources: [] }) }));
-  await page.route("**/admin/dashboard-summary", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({}) }));
+  await page.route("**/admin/dashboard-summary", route => route.fulfill({ json: { canReadUsers: true } }));
   await page.route("**/admin/users?limit=50&offset=0", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [], total: 0 }) }));
 
   await page.goto("search");
@@ -84,7 +84,7 @@ test("账号列表显示各自头像并在无头像或加载失败时回退", as
   });
   await page.route("**/auth/web-refresh", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ accessToken: "test-token" }) }));
   await page.route("**/auth/profile", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: 1, username: "manager", role: "ADMIN" }) }));
-  await page.route("**/admin/dashboard-summary", route => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
+  await page.route("**/admin/dashboard-summary", route => route.fulfill({ json: { canReadUsers: true } }));
   const users = [
     { id: 21, username: "alice", hasAvatar: true, avatarVersion: 1 },
     { id: 22, username: "bob", hasAvatar: false },

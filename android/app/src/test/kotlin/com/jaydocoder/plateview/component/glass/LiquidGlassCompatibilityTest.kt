@@ -7,6 +7,12 @@ import androidx.compose.ui.unit.dp
 
 class LiquidGlassCompatibilityTest {
     @Test
+    fun 仅导航工具栏和菜单默认采样() {
+        val sampled = GlassMaterial.entries.filter { it.samplesBackdropByDefault() }.toSet()
+        org.junit.Assert.assertEquals(setOf(GlassMaterial.Pill, GlassMaterial.Toolbar, GlassMaterial.Menu), sampled)
+    }
+
+    @Test
     fun 非Android15设备关闭实时背景采样() {
         assertFalse(supportsLiquidBackdrop(31, manufacturer = "realme", brand = "realme"))
         assertFalse(supportsLiquidBackdrop(34, manufacturer = "HONOR", brand = "HONOR"))
@@ -19,6 +25,23 @@ class LiquidGlassCompatibilityTest {
         assertFalse(supportsLiquidBackdrop(35, manufacturer = "HONOR", brand = "HONOR"))
         assertFalse(supportsLiquidBackdrop(35, manufacturer = "HUAWEI", brand = "HUAWEI"))
         assertFalse(supportsLiquidBackdrop(35, manufacturer = "realme", brand = "realme"))
+    }
+
+
+    @Test
+    fun 低内存软件渲染和省电时不采样背景() {
+        assertFalse(supportsLiquidBackdrop(35, "Google", "google", lowRam = true))
+        assertFalse(supportsLiquidBackdrop(35, "Google", "google", hardwareAccelerated = false))
+        assertFalse(supportsLiquidBackdrop(35, "Google", "google", powerSave = true))
+        assertFalse(supportsLiquidBackdrop(36, "Google", "google"))
+    }
+
+    @Test
+    fun Android16仅已适配的OPPO机型启用动态玻璃() {
+        assertTrue(supportsLiquidBackdrop(36, "OPPO", "OPPO", model = "PKM110", device = "OP5DD7L1"))
+        assertFalse(supportsLiquidBackdrop(36, "OPPO", "OPPO", model = "PKM110", device = "other"))
+        assertFalse(supportsLiquidBackdrop(35, "OPPO", "OPPO", model = "PKM110", device = "OP5DD7L1"))
+        assertFalse(supportsLiquidBackdrop(36, "OPPO", "OPPO", powerSave = true, model = "PKM110", device = "OP5DD7L1"))
     }
 
     @Test

@@ -9,6 +9,7 @@ import com.jaydocoder.plateview.domain.vehicle.VehicleCatalogChange
 import com.jaydocoder.plateview.domain.vehicle.VehicleCatalogChangePage
 import com.jaydocoder.plateview.domain.vehicle.VehicleDetail
 import com.jaydocoder.plateview.domain.vehicle.VehicleFullCatalogPage
+import com.jaydocoder.plateview.domain.vehicle.withCategorySafeProfiles
 import com.jaydocoder.plateview.domain.vehicle.VehicleRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -98,7 +99,7 @@ private fun VehicleCandidateDto.toDomain(): VehicleCandidate = VehicleCandidate(
     detailAccessible = detailAccessible ?: true,
 )
 
-private fun VehicleDetailDto.toDomain(): VehicleDetail = VehicleDetail(
+internal fun VehicleDetailDto.toDomain(): VehicleDetail = VehicleDetail(
     id = id,
     plateNumber = plateNumber,
     normalizedPlate = normalizedPlate,
@@ -131,7 +132,7 @@ private fun VehicleDetailDto.toDomain(): VehicleDetail = VehicleDetail(
         )
     },
     detailAccessible = detailAccessible ?: true,
-)
+).withCategorySafeProfiles()
 
 private fun String.toVehicleAttributeLabel(): String = when (this) {
     "vehicleUse" -> "车辆用途"

@@ -1,5 +1,4 @@
-import React from "react";
-import { motion } from "motion/react";
+import React, { useLayoutEffect, useRef } from "react";
 
 type GlassProps = React.HTMLAttributes<HTMLDivElement> & {
   variant?: "frosted" | "liquid";
@@ -20,10 +19,10 @@ type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
 };
 
 export function GlassButton({ tone = "secondary", loading = false, disabled, children, className = "", ...props }: ButtonProps) {
-  return <motion.div whileTap={{ scale: 0.97 }} transition={{ duration: 0.16 }}><button className={`glass-button glass-button-${tone} ${className}`} disabled={disabled || loading} {...props}>
+  return <div><button className={`glass-button glass-button-${tone} ${className}`} disabled={disabled || loading} {...props}>
     {loading && <span className="button-spinner" aria-hidden="true" />}
     {children}
-  </button></motion.div>;
+  </button></div>;
 }
 
 export function GlassInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
@@ -38,12 +37,40 @@ export function GlassSlider(props: React.InputHTMLAttributes<HTMLInputElement>) 
   return <input {...props} type="range" className={`glass-slider ${props.className || ""}`} />;
 }
 
-export function GlassDialog({ open, title, children, onClose }: { open: boolean; title: string; children: React.ReactNode; onClose: () => void }) {
-  if (!open) return null;
-  return <div className="glass-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.currentTarget === event.target) onClose(); }}><div className="glass-dialog" role="dialog" aria-modal="true" aria-label={title}><div className="glass-dialog-heading"><h2>{title}</h2><button className="clear-search" onClick={onClose} aria-label="关闭"><span aria-hidden="true">×</span></button></div>{children}</div></div>;
+export function ModalFrame({ className, title, busy = false, children, onClose }: {
+  className: string; title: string; busy?: boolean; children: React.ReactNode; onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const opener = document.activeElement;
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>(".vehicle-editor-close, .glass-dialog-heading .clear-search")?.focus({ preventScroll: true });
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, []);
+  return <dialog ref={ref} className={`modal-frame ${className}`} aria-label={title} aria-busy={busy}
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+    onClick={event => { if (!busy && event.currentTarget === event.target) onClose(); }}>
+    {children}
+  </dialog>;
 }
 
-export function GlassBottomSheet({ open, title, children, onClose }: { open: boolean; title: string; children: React.ReactNode; onClose: () => void }) {
+type GlassDialogProps = { open: boolean; title: string; children: React.ReactNode; onClose: () => void };
+
+function GlassModal({ open, title, children, onClose, sheet = false }: GlassDialogProps & { sheet?: boolean }) {
   if (!open) return null;
-  return <div className="glass-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.currentTarget === event.target) onClose(); }}><div className="glass-bottom-sheet" role="dialog" aria-modal="true" aria-label={title}><div className="sheet-handle" /><div className="glass-dialog-heading"><h2>{title}</h2><button className="clear-search" onClick={onClose} aria-label="关闭"><span aria-hidden="true">×</span></button></div>{children}</div></div>;
+  return <ModalFrame className="glass-dialog-backdrop" title={title} onClose={onClose}>
+    <div className={sheet ? "glass-bottom-sheet" : "glass-dialog"}>
+      {sheet && <div className="sheet-handle" aria-hidden="true" />}
+      <div className="glass-dialog-heading"><h2>{title}</h2><button type="button" className="clear-search" onClick={onClose} aria-label="关闭"><span aria-hidden="true">×</span></button></div>
+      {children}
+    </div>
+  </ModalFrame>;
 }
+
+export function GlassDialog(props: GlassDialogProps) { return <GlassModal {...props} />; }
+export function GlassBottomSheet(props: GlassDialogProps) { return <GlassModal {...props} sheet />; }

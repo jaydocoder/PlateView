@@ -2,7 +2,7 @@ export type CandidateAccess = { detailAccessible?: boolean };
 
 /** 与服务端主管理员规则一致，单独的特权标识不能扩大模块可见范围。 */
 export function canAccessPrimaryAdminModules(profile: { username: string; role: string }): boolean {
-  return profile.role === "ADMIN" && profile.username === "admin";
+  return profile.role === "SUPER_ADMIN";
 }
 
 /** 受限候选保持可见，但点击行为必须静默失效。 */

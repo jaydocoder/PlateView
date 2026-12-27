@@ -1,5 +1,6 @@
 package com.jaydocoder.plateview.feature.statistics
 
+import com.jaydocoder.plateview.core.navigation.LocalDockContentPadding
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -49,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -163,7 +165,7 @@ internal fun StatisticsScreen(
             contentPadding = PaddingValues(
                 start = PlateViewDimensions.pageHorizontal,
                 end = PlateViewDimensions.pageHorizontal,
-                bottom = PlateViewDimensions.pageVertical,
+                bottom = PlateViewDimensions.pageVertical + LocalDockContentPadding.current,
             ),
             verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.itemSpacing),
         ) {
@@ -178,7 +180,7 @@ internal fun StatisticsScreen(
             when {
                 state.loading -> item { LoadingState() }
                 state.error != null -> item { EmptyState(state.error) }
-                state.statistics == null || state.statistics.totalQueries == 0L -> item { EmptyState("当前条件下还没有查询记录") }
+                state.statistics == null || state.statistics.totalQueries == 0L -> item { EmptyState("暂无查询记录。试试其他日期范围。") }
                 else -> statisticsContent(
                     statistics = state.statistics,
                     category = state.category,
@@ -221,7 +223,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.statisticsContent(
     }
     if (history.isEmpty()) {
         item(key = "statistics_history_empty") {
-            EmptyState(if (historyQuery.isBlank()) "当前条件下还没有查询记录" else "未找到匹配的查询记录")
+            EmptyState(if (historyQuery.isBlank()) "暂无查询记录。试试其他日期范围。" else "未找到匹配记录。试试其他关键词。")
         }
     } else {
         items(
@@ -382,6 +384,22 @@ private fun TimeRangeSelector(
     selected: StatisticsRange,
     onSelected: (StatisticsRange) -> Unit,
 ) {
+    if (LocalDensity.current.fontScale >= 1.3f) {
+        Column(
+            modifier = Modifier.fillMaxWidth().testTag("statistics_time_range_selector"),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            StatisticsRange.entries.forEach { range ->
+                FilterChip(
+                    selected = range == selected,
+                    onClick = { onSelected(range) },
+                    label = { Text(range.label) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("statistics_time_range_${range.name}"),
+                )
+            }
+        }
+        return
+    }
     LiquidGlassSegmentedControl(
         modifier = Modifier.fillMaxWidth().testTag("statistics_time_range_selector"),
     ) {
@@ -441,6 +459,20 @@ private fun CategoryColumnChart(points: List<VehicleCategoryPoint>) {
     val countsByCategory = points.associate { it.category to it.queryCount }
     val categoryPoints = CategoryLabels.keys.map { category ->
         VehicleCategoryPoint(category, countsByCategory[category] ?: 0L)
+    }
+    if (LocalDensity.current.fontScale >= 1.3f) {
+        Column(
+            modifier = Modifier.fillMaxWidth().testTag("statistics_category_list"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            categoryPoints.forEach { point ->
+                Column {
+                    Text(CategoryLabels.getValue(point.category), style = MaterialTheme.typography.bodyLarge)
+                    Text("${point.queryCount} 次", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        return
     }
     val largestCount = categoryPoints.maxOfOrNull(VehicleCategoryPoint::queryCount)?.coerceAtLeast(1L) ?: 1L
     val shortLabels = listOf("村民", "单位", "企业", "干部", "喀旅", "其他")

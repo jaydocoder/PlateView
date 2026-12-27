@@ -205,6 +205,9 @@ private fun VehicleDetailContent(
         ),
         verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.itemSpacing),
     ) {
+        item(key = "identity") {
+            VehicleIdentityBanner(vehicle = vehicle)
+        }
         if (vehicle.status == "STRICT_CHECK" || vehicle.status == "BLACKLISTED" || vehicle.status == "INACTIVE") {
             item(key = "inactive_notice") {
                 GlassSurface(
@@ -212,6 +215,7 @@ private fun VehicleDetailContent(
                     shape = RoundedCornerShape(PlateViewDimensions.cornerMedium),
                     material = GlassMaterial.Tinted,
                     level = GlassSurfaceLevel.Block,
+                    sampleBackdrop = false,
                     color = if (vehicle.status == "STRICT_CHECK") StrictCheckContainerColor else InactiveVehicleContainerColor,
                     opacity = 0.42f,
                     contentColor = if (vehicle.status == "STRICT_CHECK") StrictCheckContentColor else InactiveVehicleContentColor,
@@ -229,9 +233,6 @@ private fun VehicleDetailContent(
                     }
                 }
             }
-        }
-        item(key = "identity") {
-            VehicleIdentityBanner(vehicle = vehicle)
         }
         
         vehicle.residentProfile?.let { profile ->
@@ -279,26 +280,32 @@ private fun VehicleIdentityBanner(vehicle: VehicleDetail) {
         modifier = Modifier
             .fillMaxWidth()
             .testTag("vehicle_detail_identity_banner"),
+        sampleBackdrop = false,
     ) {
-        Box(modifier = Modifier.aspectRatio(2f)) {
+        Box {
+            Spacer(modifier = Modifier.fillMaxWidth().aspectRatio(2f))
             Image(
                 painter = painterResource(R.drawable.vehicle_detail_mountain_road),
                 contentDescription = "景区道路插画",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
             )
             GlassSurface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 14.dp, top = 14.dp)
+                    .padding(14.dp)
                     .testTag("vehicle_detail_identity_glass_panel"),
                 shape = RoundedCornerShape(24.dp),
                 elevated = false,
-                color = Color.White,
-                opacity = 0.46f,
+                color = Color.Transparent,
+                sampleBackdrop = false,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.76f))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
                     VehiclePlateBadge(
                         plateNumber = vehicle.plateNumber,
                         emphasized = true,
@@ -310,7 +317,6 @@ private fun VehicleIdentityBanner(vehicle: VehicleDetail) {
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -344,8 +350,10 @@ private fun DetailSection(
             .fillMaxWidth()
             .testTag("vehicle_detail_section_$title"),
         contentColor = MaterialTheme.colorScheme.onBackground,
+        sampleBackdrop = false,
+        horizontalPadding = 16.dp,
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(modifier = Modifier.padding(vertical = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = icon,
@@ -385,10 +393,13 @@ private fun DetailInfoCell(
     displayMode: DetailFieldDisplayMode,
     modifier: Modifier = Modifier,
 ) {
-    val isInline = displayMode == DetailFieldDisplayMode.Inline ||
-        (displayMode == DetailFieldDisplayMode.Auto && value.isShortDetailValue())
+    val isInline = androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f &&
+        (displayMode == DetailFieldDisplayMode.Inline ||
+            displayMode == DetailFieldDisplayMode.Auto && value.isShortDetailValue())
     GlassDetailInset(
         modifier = modifier.testTag("vehicle_detail_field_$label"),
+        sampleBackdrop = false,
+        color = MaterialTheme.colorScheme.surfaceBright,
     ) {
         if (isInline) {
             Row(
@@ -399,7 +410,7 @@ private fun DetailInfoCell(
                     text = label,
                     modifier = Modifier.width(64.dp),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -424,7 +435,7 @@ private fun DetailInfoCell(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 DetailValue(

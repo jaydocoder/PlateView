@@ -116,7 +116,7 @@ class SchedulePlannerViewModel @Inject constructor(private val repository: Sched
     }
     private fun action(block: suspend (String) -> Unit) = viewModelScope.launch {
         val session = sessionProvider.session.first()
-        if (session == null || session.username != "admin" || session.role != "ADMIN") { _uiState.update { it.copy(loading = false, error = "仅admin账号可以管理排班") }; return@launch }
+        if (session == null) { _uiState.update { it.copy(loading = false, error = "请先登录") }; return@launch }
         runCatching { block(session.accessToken) }.onFailure { error ->
             error.rethrowIfCancellation()
             val appError = AppErrorMapper.map("管理排班", error)

@@ -281,7 +281,7 @@ internal data class StatisticsFilter(
         ): StatisticsFilter {
             val parsedScope = scope?.uppercase()?.takeIf { it.isNotBlank() } ?: "ME"
             require(parsedScope in setOf("ME", "ALL")) { "统计范围无效" }
-            require(parsedScope != "ALL" || isPrimaryAdministrator) { "仅admin账号可以查看全员统计" }
+            require(parsedScope != "ALL" || isPrimaryAdministrator) { "没有查看全员统计的权限" }
             return StatisticsFilter(
                 range = StatisticsRange.fromRequest(range),
                 category = category?.trim()?.takeIf { it.isNotEmpty() },

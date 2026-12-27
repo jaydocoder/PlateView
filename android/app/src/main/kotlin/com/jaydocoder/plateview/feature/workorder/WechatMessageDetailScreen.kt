@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -88,9 +89,8 @@ internal fun WechatMessageDetailScreen(
             state.isLoading -> Column(Modifier.fillMaxSize().padding(padding), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 CircularProgressIndicator()
             }
-            state.error != null -> Column(Modifier.fillMaxSize().padding(padding), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Text(state.error.message, color = MaterialTheme.colorScheme.error)
-                androidx.compose.material3.TextButton(onClick = onRetry) { Text("重试") }
+            state.error != null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                WechatDetailError(state.error, onRetry)
             }
             state.message != null -> {
                 val message = state.message
@@ -218,11 +218,11 @@ private fun AttachmentPreviewList(
                             download?.status == "DOWNLOADING" -> attachmentStatusText(download)
                             download?.status == "RETRY_WAIT" -> "下载中断，等待自动重试"
                             download?.status == "SOURCE_UNAVAILABLE" -> "服务器暂未提供原文件"
+                            download?.status == "FAILED" || attachment.id in failures -> "无法打开原文件。轻点重试。"
                             attachment.kind == "PDF" -> "正在缓存原 PDF 文件"
                             cached?.variant == "original" -> "原始微信图片已缓存"
-                            attachment.id in failures -> "原文件加载失败，点击重试"
                             attachment.sourceQuality == "THUMBNAIL" -> "微信原图尚未下载，当前显示缩略图"
-                            attachment.availability != "AVAILABLE" -> "原图暂不可用，采集器将继续重试"
+                            attachment.availability != "AVAILABLE" -> "原图暂不可用，系统会自动重试。"
                             else -> "正在缓存原始微信图片"
                         },
                         style = MaterialTheme.typography.bodySmall,

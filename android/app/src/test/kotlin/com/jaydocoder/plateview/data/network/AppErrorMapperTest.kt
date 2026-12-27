@@ -11,6 +11,23 @@ import retrofit2.Response
 
 class AppErrorMapperTest {
     @Test
+    fun `登录凭据错误保留提示和服务端诊断编号`() {
+        val body = """{"code":"INVALID_CREDENTIALS","message":"账号或密码错误","requestId":"srv-login-401"}"""
+        val error = AppErrorMapper.map("登录", HttpException(Response.error<Any>(401, body.toResponseBody())))
+
+        assertEquals("账号或密码不正确\n诊断编号：srv-login-401", error.displayText())
+    }
+
+    @Test
+    fun `非登录请求的401仍提示会话失效`() {
+        val body = """{"code":"UNAUTHENTICATED","requestId":"srv-session-401"}"""
+        val error = AppErrorMapper.map("查询车辆", HttpException(Response.error<Any>(401, body.toResponseBody())))
+
+        assertEquals(AppErrorKind.SessionExpired, error.kind)
+        assertEquals("登录已失效，请重新登录\n诊断编号：srv-session-401", error.displayText())
+    }
+
+    @Test
     fun `超时映射为可重试的明确错误`() {
         val error = AppErrorMapper.map("筛选车辆档案", SocketTimeoutException("timeout"))
 

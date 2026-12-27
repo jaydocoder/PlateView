@@ -3,9 +3,13 @@ import { adaptAudit, auditActionLabel, auditResultLabel, auditTargetLabel, audit
 import { visibleAdminModules } from "./features/admin/modules";
 
 describe("管理模块与审计适配", () => {
-  it("七卡片与导航共用唯一名称，普通管理员只有四项", () => {
-    expect(visibleAdminModules(true).map(item => item.title)).toEqual(["车辆档案", "账号管理", "导入中心", "审计日志", "排班规划", "微信同步", "数据访问控制"]);
-    expect(visibleAdminModules(false)).toHaveLength(4);
+  it("账号和审计按有效权限独立显示，不按角色推断", () => {
+    const names = (primary: boolean, grants = {}) => visibleAdminModules(primary, grants).map(item => item.title);
+    expect(names(false)).toEqual(["车辆档案", "导入中心"]);
+    expect(names(false, { canReadUsers: true })).toEqual(["车辆档案", "账号管理", "导入中心"]);
+    expect(names(false, { canReadAudit: true })).toEqual(["车辆档案", "导入中心", "审计日志"]);
+    expect(names(true, { canReadUsers: true, canReadAudit: true })).toHaveLength(7);
+    expect(names(true, { canReadUsers: "true" })).not.toContain("账号管理");
   });
   it("空响应及异常字段不会直接渲染未知对象", () => {
     expect(adaptAudit(null).items).toEqual([]);

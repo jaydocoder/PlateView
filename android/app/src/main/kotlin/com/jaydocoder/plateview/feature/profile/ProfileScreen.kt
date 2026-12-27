@@ -1,5 +1,6 @@
 package com.jaydocoder.plateview.feature.profile
 
+import com.jaydocoder.plateview.core.navigation.LocalDockContentPadding
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -80,7 +81,6 @@ import com.jaydocoder.plateview.R
 import com.jaydocoder.plateview.component.glass.GlassSurface
 import com.jaydocoder.plateview.component.glass.GlassDetailInset
 import com.jaydocoder.plateview.component.glass.GlassStatusBadge
-import com.jaydocoder.plateview.component.glass.LiquidGlassIconButton
 import com.jaydocoder.plateview.component.glass.LiquidGlassDialog
 import com.jaydocoder.plateview.feature.auth.AvatarCacheEntry
 import java.io.File
@@ -126,11 +126,9 @@ internal fun ProfileScreen(
     if (showAccountSettings) {
         AccountSettingsScreen(
             username = state.username,
+            error = state.error,
             onNavigateUp = { showAccountSettings = false },
-            onSave = { username, currentPassword, password ->
-                onSaveProfile(username, currentPassword, password)
-                showAccountSettings = false
-            },
+            onSave = onSaveProfile,
         )
         return
     }
@@ -165,7 +163,7 @@ internal fun ProfileScreen(
                 start = 20.dp,
                 end = 20.dp,
                 top = padding.calculateTopPadding() + 12.dp,
-                bottom = padding.calculateBottomPadding() + 28.dp,
+                bottom = padding.calculateBottomPadding() + 28.dp + LocalDockContentPadding.current,
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -296,17 +294,16 @@ private fun ProfileIdentityHeader(
                         .align(Alignment.TopStart)
                         .clickable(onClick = onChooseAvatar),
                 )
-                LiquidGlassIconButton(
-                    contentDescription = "更换头像",
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                    onClick = onChooseAvatar,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CameraAlt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
+                    IconButton(
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                        onClick = onChooseAvatar,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CameraAlt,
+                            contentDescription = "更换头像",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -326,11 +323,8 @@ private fun ProfileIdentityHeader(
                         }
                     }
                 }
-                LiquidGlassIconButton(
-                    contentDescription = "编辑账号资料",
-                    onClick = onEditAccount,
-                ) {
-                    Icon(Icons.Outlined.Edit, contentDescription = null)
+                IconButton(onClick = onEditAccount) {
+                    Icon(Icons.Outlined.Edit, contentDescription = "编辑账号资料")
                 }
             }
         }
@@ -412,7 +406,7 @@ private fun LogoutConfirmationDialog(
             verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.compactSpacing),
         ) {
             Text("退出当前账号？", style = MaterialTheme.typography.titleLarge)
-            Text("退出后需要重新登录才能继续车辆核验。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("重新登录后即可继续核验车辆。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -438,6 +432,7 @@ private enum class AccountEditTarget {
 @Composable
 private fun AccountSettingsScreen(
     username: String,
+    error: String?,
     onNavigateUp: () -> Unit,
     onSave: (String, String?, String?) -> Unit,
 ) {
@@ -446,6 +441,7 @@ private fun AccountSettingsScreen(
         AccountValueEditorScreen(
             target = currentTarget,
             username = username,
+            error = error,
             onNavigateUp = { target = null },
             onSave = onSave,
         )
@@ -503,6 +499,7 @@ private fun AccountSettingsScreen(
 private fun AccountValueEditorScreen(
     target: AccountEditTarget,
     username: String,
+    error: String?,
     onNavigateUp: () -> Unit,
     onSave: (String, String?, String?) -> Unit,
 ) {
@@ -565,6 +562,11 @@ private fun AccountValueEditorScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            error?.let { message ->
+                item {
+                    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                }
+            }
             if (isUsername) {
                 item {
                     ProfileEditorField(label = "新用户名") {

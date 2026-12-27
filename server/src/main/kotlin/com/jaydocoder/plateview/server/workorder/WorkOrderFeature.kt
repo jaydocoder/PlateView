@@ -828,7 +828,8 @@ private fun ApplicationCall.requireWorkOrderAccess(service: WorkOrderService): L
 
 private suspend fun ApplicationCall.requirePrimaryAdministrator(dataSource: javax.sql.DataSource): Long {
     val userId = principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
-    if (!AuthorizationService(dataSource).hasPermission(userId, PermissionCode.WORKORDER_REBUILD)) throw WorkOrderPermissionException()
+    val permissions = AuthorizationService(dataSource).effectivePermissions(userId)
+    if (PermissionCode.WORKORDER_READ !in permissions || PermissionCode.WORKORDER_REBUILD !in permissions) throw WorkOrderPermissionException()
     return userId
 }
 

@@ -1,5 +1,8 @@
 package com.jaydocoder.plateview.feature.update
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.jaydocoder.plateview.PlateViewDimensions
@@ -56,7 +58,7 @@ fun AppUpdateDialog(
         },
     ) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.compactSpacing),
         ) {
             GlassSurface(
@@ -71,7 +73,7 @@ fun AppUpdateDialog(
                     tint = MaterialTheme.colorScheme.primary,
                 )
             }
-            Text(if (forceUpdate) "需要更新应用" else "发现新版本", style = MaterialTheme.typography.titleLarge)
+            Text(if (forceUpdate) "更新后继续使用" else "有可用更新", style = MaterialTheme.typography.titleLarge)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("PlateView", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(PlateViewDimensions.compactSpacing))
@@ -81,18 +83,18 @@ fun AppUpdateDialog(
             Text("最新版本 v${update.versionName}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (update.releaseNotes.isNotBlank()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text(update.releaseNotes, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                Text(update.releaseNotes, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             UpdateDownloadStatus(downloadState)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                if (!isDownloading && !forceUpdate) TextButton(onClick = onDismiss) { Text("稍后处理") }
+            UpdateActions {
+                if (!isDownloading && !forceUpdate) TextButton(onClick = onDismiss) { Text("稍后") }
             when (downloadState) {
                 UpdateDownloadState.Idle,
                 is UpdateDownloadState.Failed,
                 -> Button(onClick = onDownload) {
                     Icon(Icons.Outlined.FileDownload, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (downloadState is UpdateDownloadState.Failed) "重新下载" else "在线更新")
+                    Text(if (downloadState is UpdateDownloadState.Failed) "重新下载" else "下载更新")
                 }
 
                 is UpdateDownloadState.Downloading -> Button(onClick = {}, enabled = false) {
@@ -115,7 +117,7 @@ fun ForceUpdateUnavailableDialog(onRetry: () -> Unit) {
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
     ) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.compactSpacing),
         ) {
             GlassSurface(
@@ -136,7 +138,7 @@ fun ForceUpdateUnavailableDialog(onRetry: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            UpdateActions {
                 Button(onClick = onRetry) {
                     Icon(Icons.Outlined.Refresh, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -156,13 +158,13 @@ fun UpdateCheckDialog(
     val isChecking = state is ManualUpdateCheckState.Checking
     val (icon, title, message) = when (state) {
         ManualUpdateCheckState.Idle -> Triple(Icons.Outlined.SystemUpdate, "软件更新", "请检查应用是否有新版本。")
-        ManualUpdateCheckState.Checking -> Triple(Icons.Outlined.SystemUpdate, "正在检查更新", "正在获取最新版本信息，请稍候。")
+        ManualUpdateCheckState.Checking -> Triple(Icons.Outlined.SystemUpdate, "正在检查更新", "正在获取版本信息。")
         ManualUpdateCheckState.Latest -> Triple(Icons.Outlined.TaskAlt, "已是最新版本", "当前版本 v${BuildConfig.VERSION_NAME} 已是最新版本。")
         is ManualUpdateCheckState.Failed -> Triple(Icons.Outlined.ErrorOutline, "检查更新失败", state.message)
     }
     LiquidGlassDialog(onDismissRequest = { if (!isChecking) onDismiss() }) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.compactSpacing),
         ) {
             GlassSurface(
@@ -186,7 +188,7 @@ fun UpdateCheckDialog(
             Text(title, style = MaterialTheme.typography.titleLarge)
             Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (isChecking) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            UpdateActions {
                 if (!isChecking) TextButton(onClick = onDismiss) { Text("关闭") }
                 if (state is ManualUpdateCheckState.Failed) {
                     Button(onClick = onRetry) {
@@ -229,7 +231,7 @@ private fun UpdateDownloadStatus(downloadState: UpdateDownloadState) {
         }
 
         is UpdateDownloadState.ReadyToInstall -> Text(
-            text = "安装包已准备完成。",
+            text = "下载完成，可以安装。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.secondary,
         )
@@ -239,5 +241,16 @@ private fun UpdateDownloadStatus(downloadState: UpdateDownloadState) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
+    }
+}
+
+@Composable
+private fun UpdateActions(content: @Composable () -> Unit) {
+    if (LocalDensity.current.fontScale >= 1.3f) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            content()
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { content() }
     }
 }

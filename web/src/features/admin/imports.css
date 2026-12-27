@@ -59,3 +59,8 @@
   .import-center .primary { background: #1c6951; }
   .import-confirm-dialog { background: #203b2e; color: #e1efe6; }
 }
+
+.import-center{border-radius:var(--page-radius)}
+.import-batch-card,.import-row-card,.import-confirm-dialog{border-radius:var(--page-radius)}
+.import-diff-values>*,.import-source-fields dd{min-width:0;overflow-wrap:anywhere}
+@media(max-width:380px){.import-source-fields>div{grid-template-columns:minmax(0,1fr);gap:4px}}

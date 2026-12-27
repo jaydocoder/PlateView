@@ -55,7 +55,7 @@ class AdminWorkspaceViewModel @Inject constructor(
     }
 
     fun selectTab(tab: AdminTab) {
-        if (tab in setOf(AdminTab.WechatSync, AdminTab.DataAccess) && !_uiState.value.isPrimaryAdministrator) return
+        if (tab in setOf(AdminTab.Users, AdminTab.Audit, AdminTab.WechatSync, AdminTab.DataAccess) && !_uiState.value.isPrimaryAdministrator) return
         _uiState.update { it.copy(tab = tab, failure = null) }
         refresh()
     }
@@ -191,8 +191,7 @@ class AdminWorkspaceViewModel @Inject constructor(
                 AdminTab.Imports -> _uiState.update { it.copy(importBatches = repository.listImportBatches(accessToken)) }
                 AdminTab.Audit -> loadAuditEntries(accessToken, reset = true)
                 AdminTab.WechatSync -> {
-                    val session = sessionProvider.session.first()
-                    if (session?.username != "admin" || session.role != "ADMIN") throw IllegalStateException("仅admin账号可以查看微信同步")
+                    check(_uiState.value.showWechatSync) { "没有微信同步管理权限" }
                     val cacheStatus = _uiState.value.wechatCacheStatus
                     val overview = repository.getWechatSyncOverview(
                         accessToken,
@@ -419,7 +418,7 @@ class AdminWorkspaceViewModel @Inject constructor(
     }
 
     private fun requirePrimaryAdministrator() {
-        check(_uiState.value.isPrimaryAdministrator) { "仅admin主管理员可以管理数据访问策略" }
+        check(_uiState.value.isPrimaryAdministrator) { "没有管理数据访问策略的权限" }
     }
 
     private suspend fun loadClientPolicy(accessToken: String) {
@@ -690,10 +689,10 @@ class AdminWorkspaceViewModel @Inject constructor(
                         password = editor.password.takeIf { editor.canEditProfile && it.isNotBlank() },
                         realName = editor.realName.trim().takeIf { editor.canEditProfile && it != editor.originalRealName },
                         scheduleAccessEnabled = editor.scheduleAccessEnabled.takeIf { editor.canEditProfile && it != editor.originalScheduleAccessEnabled },
-                        updatePolicy = editor.updatePolicy.takeIf { editor.canEditProfile && editor.originalUsername != "admin" && it != editor.originalUpdatePolicy },
-                        otherLongTermAccessEnabled = editor.otherLongTermAccessEnabled.takeIf { editor.canEditProfile && editor.originalUsername != "admin" && it != editor.originalOtherLongTermAccessEnabled },
-                        residentRemarksAccessEnabled = editor.residentRemarksAccessEnabled.takeIf { editor.canEditProfile && editor.originalUsername != "admin" && it != editor.originalResidentRemarksAccessEnabled },
-                        wechatWorkOrderAccessEnabled = editor.wechatWorkOrderAccessEnabled.takeIf { editor.canEditProfile && editor.originalUsername != "admin" && it != editor.originalWechatWorkOrderAccessEnabled },
+                        updatePolicy = editor.updatePolicy.takeIf { editor.canEditProfile && it != editor.originalUpdatePolicy },
+                        otherLongTermAccessEnabled = editor.otherLongTermAccessEnabled.takeIf { editor.canEditProfile && it != editor.originalOtherLongTermAccessEnabled },
+                        residentRemarksAccessEnabled = editor.residentRemarksAccessEnabled.takeIf { editor.canEditProfile && it != editor.originalResidentRemarksAccessEnabled },
+                        wechatWorkOrderAccessEnabled = editor.wechatWorkOrderAccessEnabled.takeIf { editor.canEditProfile && it != editor.originalWechatWorkOrderAccessEnabled },
                     ),
                 )
             }
@@ -822,16 +821,18 @@ class AdminWorkspaceViewModel @Inject constructor(
 
     private suspend fun loadDashboard(accessToken: String) {
         _uiState.update { it.copy(isDashboardRefreshing = true) }
-        val session = sessionProvider.session.first() ?: return
         val summary = repository.getDashboardSummary(accessToken)
-        val isPrimaryAdministrator = summary.isPrimaryAdministrator && session.role == "ADMIN" && session.username == "admin"
+        val isPrimaryAdministrator = summary.isPrimaryAdministrator
         if (_uiState.value.tab != AdminTab.Dashboard) return
         _uiState.update {
             it.copy(
                 vehicleTotalCount = summary.vehicleCount,
-                dashboardUserCount = summary.userCount,
+                dashboardUserCount = if (summary.canReadUsers) summary.userCount else 0,
                 dashboardImportCount = summary.importBatchCount,
                 isPrimaryAdministrator = isPrimaryAdministrator,
+                canManageOtherUserProfiles = isPrimaryAdministrator,
+                canReadUsers = summary.canReadUsers && isPrimaryAdministrator,
+                canReadAudit = summary.canReadAudit && isPrimaryAdministrator,
                 showSchedulePlanner = summary.showSchedulePlanner && isPrimaryAdministrator,
                 showWechatSync = summary.showWechatSync && isPrimaryAdministrator,
                 dashboardUpdatedAt = summary.updatedAt,
@@ -964,8 +965,7 @@ class AdminWorkspaceViewModel @Inject constructor(
 
     private suspend fun loadUsers(accessToken: String) {
         val users = repository.listUsers(accessToken)
-        val session = sessionProvider.session.first() ?: return
-        val policy = if (session.role == "ADMIN" && session.username == "admin") {
+        val policy = if (_uiState.value.isPrimaryAdministrator) {
             runCatching { repository.getClientPolicy(accessToken) }.getOrNull()
         } else {
             null
@@ -981,8 +981,6 @@ class AdminWorkspaceViewModel @Inject constructor(
             it.copy(
                 users = users,
                 userAvatars = avatars,
-                canManageOtherUserProfiles = session.role == "ADMIN" && session.username == "admin",
-                isPrimaryAdministrator = session.role == "ADMIN" && session.username == "admin",
                 cacheResetStatuses = policy?.cacheResetStatuses?.associateBy { status -> status.userId }.orEmpty(),
             )
         }
@@ -1104,7 +1102,7 @@ class AdminWorkspaceViewModel @Inject constructor(
                             )
                         }
                     }
-                    session.role != "ADMIN" -> if (shouldHandleFailure()) {
+                    session.role !in setOf("ADMIN", "SUPER_ADMIN") -> if (shouldHandleFailure()) {
                         _uiState.update {
                             it.copy(
                                 isLoading = false,

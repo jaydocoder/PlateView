@@ -2,7 +2,12 @@ package com.jaydocoder.plateview.feature.auth
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -57,10 +62,14 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = PlateViewDimensions.sectionSpacing)
                 .padding(horizontal = PlateViewDimensions.pageHorizontal * 1.5f),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -76,7 +85,7 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "高效车辆核验管理系统",
+                text = "景区车辆核验",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 letterSpacing = 2.sp
@@ -93,7 +102,7 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
                     value = state.username,
                     onValueChange = viewModel::updateUsername,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("账号名称") },
+                    label = { Text("账号") },
                     singleLine = true,
                     shape = RoundedCornerShape(PlateViewDimensions.cornerMedium),
                     colors = loginTextFieldColors(),
@@ -133,7 +142,8 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
 
             AnimatedVisibility(
                 visible = state.message != null,
-                enter = fadeIn() + slideInVertically()
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
             ) {
                 state.message?.let {
                     GlassSurface(
@@ -153,18 +163,6 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
             }
         }
         
-        // Footer decoration
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 32.dp)
-        ) {
-            Text(
-                text = "© 2026 PlateView Team",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline
-            )
-        }
     }
 }
 

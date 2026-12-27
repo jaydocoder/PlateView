@@ -205,6 +205,61 @@ class VehicleCacheDatabaseTest {
         assertEquals(2L, dao.getDetail(202, 2)?.vehicleId)
     }
 
+    @Test
+    fun 搜索索引回填更新和代次切换均不泄露其他快照() = runBlocking {
+        val dao = database.vehicleCacheDao()
+        val index = VehicleSearchIndex(database)
+        val row = snapshot(11, 1, "新A12345", searchableText = "专项通行保障车辆")
+        dao.insertSnapshots(listOf(row, row.copy(userId = 202)))
+        dao.promoteGeneration(userId, 11, 1, 1, 1)
+        dao.promoteGeneration(202, 11, 1, 1, 1)
+        dao.insertSnapshots(listOf(row.copy(generation = 12, vehicleId = 2)))
+        assertEquals(listOf(1L), index.search(userId, "通行保障", 8).map { it.id })
+        assertEquals(listOf(1L), dao.searchSummaries(VehicleSearchIndex.query(userId, "通行保障", 8, true)).map { it.id })
+        assertEquals(listOf(1L), index.search(userId, "新A12", 8).map { it.id })
+        dao.insertSnapshots(listOf(row.copy(searchableText = "新的单位")))
+        assertEquals(emptyList<Long>(), index.search(userId, "通行保障", 8).map { it.id })
+        assertEquals(listOf(1L), index.search(userId, "单位", 8).map { it.id })
+        dao.promoteGeneration(userId, 12, 2, 2, 2)
+        assertEquals(listOf(2L), index.search(userId, "通行保障", 8).map { it.id })
+        assertEquals(listOf(2L), dao.searchSummaries(VehicleSearchIndex.query(userId, "通行保障", 8, false)).map { it.id })
+        dao.clearSnapshot(userId)
+        assertEquals(emptyList<Long>(), index.search(userId, "通行保障", 8).map { it.id })
+    }
+
+    @Test
+    fun 一万辆合成车辆全文查询与旧路径对照() = runBlocking {
+        val dao = database.vehicleCacheDao()
+        for (start in 1..10_000 step 250) {
+            dao.insertSnapshots((start until start + 250).map { id ->
+                val plate = "新A${id.toString().padStart(5, '0')}"
+                snapshot(11, id.toLong(), plate, searchableText = "$plate 单位$id ${if (id % 1000 == 0) "专项保障" else "一般通行"}")
+            })
+        }
+        dao.promoteGeneration(userId, 11, 7, 1, 1)
+        val index = VehicleSearchIndex(database)
+        val keyword = "专项保障"
+        val expected = dao.searchCandidates(userId, keyword, 8).map { it.vehicleId }
+        assertEquals(8, expected.size)
+        assertEquals(expected, index.search(userId, keyword, 8).map { it.id })
+        val old = mutableListOf<Long>()
+        val optimized = mutableListOf<Long>()
+        repeat(31) { round ->
+            suspend fun measure(indexed: Boolean) {
+                val start = System.nanoTime()
+                val ids = if (indexed) index.search(userId, keyword, 8).map { it.id }
+                    else dao.searchCandidates(userId, keyword, 8).map { it.vehicleId }
+                val elapsed = (System.nanoTime() - start) / 1000
+                assertEquals(expected, ids)
+                (if (indexed) optimized else old).add(elapsed)
+            }
+            measure(round % 2 == 0)
+            measure(round % 2 != 0)
+        }
+        android.util.Log.i("PlateViewSearchBench", "vehicles=10000 runs=31 legacyP50us=${old.sorted()[15]} legacyP95us=${old.sorted()[29]} optimizedP50us=${optimized.sorted()[15]} optimizedP95us=${optimized.sorted()[29]}")
+        Unit
+    }
+
     private fun snapshot(
         generation: Long,
         vehicleId: Long,

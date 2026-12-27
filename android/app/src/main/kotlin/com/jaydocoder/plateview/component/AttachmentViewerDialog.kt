@@ -1,5 +1,7 @@
 package com.jaydocoder.plateview.component
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,7 +23,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.jaydocoder.plateview.component.glass.LiquidGlassDialog
-import com.jaydocoder.plateview.component.glass.GlassSemanticBadge
 import java.io.File
 
 @Composable
@@ -41,7 +42,9 @@ fun AttachmentViewerDialog(
     val viewportHeight = (screenHeight * if (kind == "PDF") 0.48f else 0.56f).coerceIn(240.dp, 420.dp)
     LiquidGlassDialog(onDismissRequest = onDismissRequest) {
         Column(
-            Modifier.fillMaxWidth().padding(12.dp).testTag("attachment_viewer_dialog"),
+            Modifier.fillMaxWidth()
+                .then(if (file == null || failureMessage != null) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(12.dp).testTag("attachment_viewer_dialog"),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -61,8 +64,8 @@ fun AttachmentViewerDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    GlassSemanticBadge(failureMessage, color = MaterialTheme.colorScheme.error)
-                    onRetry?.let { retry -> TextButton(onClick = retry) { Text("重新加载") } }
+                    Text(failureMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    onRetry?.let { retry -> TextButton(onClick = retry) { Text("重试") } }
                 }
             } else if (file == null) {
                 Column(

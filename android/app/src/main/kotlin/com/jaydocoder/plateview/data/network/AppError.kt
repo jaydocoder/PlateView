@@ -111,7 +111,11 @@ object AppErrorMapper {
         val status = failure.code()
         return when (status) {
             400 -> error(operation, AppErrorKind.Validation, requestId, payload?.message ?: "请求参数无效，请检查后重试", false, status, payload?.code)
-            401 -> error(operation, AppErrorKind.SessionExpired, requestId, "登录已失效，请重新登录", false, status, payload?.code)
+            401 -> if (payload?.code == "INVALID_CREDENTIALS") {
+                error(operation, AppErrorKind.Validation, requestId, "账号或密码不正确", false, status, payload.code)
+            } else {
+                error(operation, AppErrorKind.SessionExpired, requestId, "登录已失效，请重新登录", false, status, payload?.code)
+            }
             403 -> error(operation, AppErrorKind.PermissionDenied, requestId, "当前账号没有执行此操作的权限", false, status, payload?.code)
             404 -> error(operation, AppErrorKind.NotFound, requestId, payload?.message ?: "请求的内容不存在或已被移除", false, status, payload?.code)
             408 -> error(operation, AppErrorKind.Timeout, requestId, timeoutMessage(operation), true, status, payload?.code)

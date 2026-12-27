@@ -287,6 +287,12 @@ class WorkOrderScreenTest {
         composeRule.onNodeWithTag("work_order_identity_glass_panel").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("景区道路背景").assertIsDisplayed()
         composeRule.onNodeWithTag("work_order_header_plate_row").assertIsDisplayed()
+        val image = composeRule.onNodeWithContentDescription("景区道路背景").fetchSemanticsNode().boundsInRoot
+        val panel = composeRule.onNodeWithTag("work_order_identity_glass_panel").fetchSemanticsNode().boundsInRoot
+        val plates = composeRule.onNodeWithTag("work_order_header_plate_row").fetchSemanticsNode().boundsInRoot
+        val number = composeRule.onNodeWithTag("work_order_header_number").fetchSemanticsNode().boundsInRoot
+        assertTrue(panel.top > image.top && panel.bottom <= image.bottom && panel.right < image.right)
+        assertTrue(plates.bottom <= number.top)
         composeRule.onNodeWithTag("work_order_detail_list").performScrollToIndex(1)
         composeRule.onNodeWithText("微信原始内容").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("work_order_raw_content").assertIsDisplayed()
@@ -361,7 +367,7 @@ class WorkOrderScreenTest {
     }
 
     @Test
-    fun 单车牌车单横幅使用一点八比一紧凑比例() {
+    fun 单车牌车单横幅以紧凑比例起步并随内容增高() {
         val workOrder = sampleWorkOrder().copy(
             rawPlate = "新A54X27",
             rawContent = "【单号】0920014\n【车号】新A54X27\n【地点】喀纳斯",
@@ -384,7 +390,9 @@ class WorkOrderScreenTest {
         }
 
         val bounds = composeRule.onNodeWithTag("work_order_header").fetchSemanticsNode().boundsInRoot
-        assertTrue(bounds.width / bounds.height in 1.75f..1.85f)
+        val panel = composeRule.onNodeWithTag("work_order_identity_glass_panel").fetchSemanticsNode().boundsInRoot
+        val expectedHeight = maxOf(bounds.width / 1.8f, panel.height + 2 * (panel.top - bounds.top))
+        assertTrue("头卡高度应贴合风景比例或面板内容", kotlin.math.abs(bounds.height - expectedHeight) <= 3f)
     }
 
     @Test
@@ -572,6 +580,22 @@ class WorkOrderScreenTest {
         composeRule.onAllNodesWithContentDescription("微信图片缩略图")[0].performClick()
         composeRule.runOnIdle { assertTrue(opened) }
         preview.delete()
+    }
+
+    @Test
+    fun 微信PDF打开失败时不显示缓存中() {
+        val attachment = WorkOrderAttachment(82, "PDF", "验收资料.pdf", null, "application/pdf", 2048, true, true, "AVAILABLE", 2)
+        val message = sampleWechatMessage(906, "fixture", "测试发送者").copy(attachments = listOf(attachment))
+        composeRule.setContent {
+            PlateViewTheme {
+                WechatMessageDetailScreen(
+                    state = WechatMessageDetailUiState(isLoading = false, message = message, attachmentFailures = setOf(82L)),
+                    onNavigateUp = {}, onRetry = {}, onOpenAttachment = {}, onLoadOriginal = {}, onCloseAttachment = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("无法打开原文件。轻点重试。").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodesWithText("正在缓存原 PDF 文件").assertCountEquals(0)
     }
 
     @Test

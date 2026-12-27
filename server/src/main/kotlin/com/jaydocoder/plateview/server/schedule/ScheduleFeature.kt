@@ -207,7 +207,7 @@ private suspend fun io.ktor.server.application.ApplicationCall.requirePrimaryAdm
     val actorId = principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
     val source = application.attributes[DataSourceKey]
     val authorization = AuthorizationService(source)
-    if (authorization.hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)) return actorId
+    if (authorization.canManageSchedule(actorId)) return actorId
     application.attributes.getOrNull(AuditLogWriterKey)?.write(AuditEvent(actorId, "SCHEDULE_ADMIN_ACCESS", "SCHEDULE", null, "DENIED", requestContext().requestId, kotlinx.serialization.json.JsonObject(emptyMap())))
     respond(HttpStatusCode.Forbidden, ApiErrorResponse("PRIMARY_ADMIN_REQUIRED", "没有排班管理权限", requestContext().requestId))
     return null
@@ -217,16 +217,23 @@ private fun io.ktor.server.application.ApplicationCall.auditSchedule(actorId: Lo
     application.attributes.getOrNull(AuditLogWriterKey)?.write(AuditEvent(actorId, action, "SCHEDULE_TEMPLATE", targetId, "SUCCESS", requestContext().requestId, kotlinx.serialization.json.JsonObject(emptyMap())))
 }
 
+private fun AuthorizationService.canManageSchedule(actorId: Long): Boolean =
+    decision(actorId, PermissionCode.SCHEDULE_READ).source != com.jaydocoder.plateview.server.auth.GrantSource.USER_DENY &&
+        hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)
+
 internal class ScheduleService(
     private val dataSource: DataSource,
     private val clock: Clock = Clock.system(scheduleZone),
 ) {
-    fun isScheduleEnabled(userId: Long): Boolean = AuthorizationService(dataSource).hasPermission(userId, PermissionCode.SCHEDULE_MANAGE) || AuthorizationService(dataSource).hasPermission(userId, PermissionCode.SCHEDULE_READ)
+    fun isScheduleEnabled(userId: Long): Boolean {
+        val authorization = AuthorizationService(dataSource)
+        return authorization.hasPermission(userId, PermissionCode.SCHEDULE_READ) || authorization.canManageSchedule(userId)
+    }
 
     fun weekFor(actorId: Long, anchor: LocalDate): ScheduleWeek {
         val weekStart = anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         dataSource.connection.use { connection ->
-            if (AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)) return ScheduleWeek(weekStart, weekNumber(weekStart), emptyList())
+            if (AuthorizationService(dataSource).canManageSchedule(actorId)) return ScheduleWeek(weekStart, weekNumber(weekStart), emptyList())
             if (!AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_READ) || !connection.isScheduleParticipant(actorId)) throw SchedulePermissionException("当前账号未加入排班")
         }
         return ScheduleWeek(weekStart, weekNumber(weekStart), (0L..6L).flatMap { offset -> dayAssignments(weekStart.plusDays(offset)) })
@@ -234,7 +241,7 @@ internal class ScheduleService(
 
     fun monthFor(actorId: Long, month: YearMonth): ScheduleMonth {
         dataSource.connection.use { connection ->
-            if (AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)) {
+            if (AuthorizationService(dataSource).canManageSchedule(actorId)) {
                 return ScheduleMonth(month, (1..month.lengthOfMonth()).map { day -> ScheduleMonthDay(month.atDay(day), false) })
             }
             if (!AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_READ) || !connection.isScheduleParticipant(actorId)) throw SchedulePermissionException("当前账号未加入排班")
@@ -548,7 +555,7 @@ internal class ScheduleService(
         if (assignments.flatMap { it.accountIds }.any { it !in participantIds }) throw ScheduleValidationException("班次人员必须来自本模板的排班成员")
     }
 
-    private fun Connection.requirePrimary(actorId: Long) { if (!AuthorizationService(dataSource).hasPermission(actorId, PermissionCode.SCHEDULE_MANAGE)) throw SchedulePermissionException("没有排班管理权限") }
+    private fun Connection.requirePrimary(actorId: Long) { if (!AuthorizationService(dataSource).canManageSchedule(actorId)) throw SchedulePermissionException("没有排班管理权限") }
     private fun Connection.configurationCycleDays(): Int =
         JooqConfiguration.dsl(this).select(DSL.field("cycle_days", Int::class.java))
             .from(SCHEDULE_CONFIGURATION)
@@ -600,7 +607,6 @@ internal class ScheduleService(
             )
             .from(USERS.`as`("u"))
             .where(DSL.field("u.status").eq("ACTIVE"))
-            .and(DSL.field("u.username").ne("admin"))
             .and(DSL.field("NULLIF(BTRIM(u.real_name), '')").isNotNull)
             .orderBy(DSL.field("u.real_name"), DSL.field("u.username"))
             .fetch()

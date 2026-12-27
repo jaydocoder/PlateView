@@ -41,3 +41,8 @@
 @media(max-width:900px){.statistics-overview{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){.statistics-heading{top:calc(60px + env(safe-area-inset-top))}.statistics-heading h2{font-size:24px}.statistics-page{gap:14px}.statistics-history-row{gap:10px}.statistics-page .plate-badge{min-width:124px;font-size:17px}.statistics-history time{font-size:13px}.statistics-ranking,.statistics-chart,.statistics-filters{padding:14px}}
 @media(prefers-color-scheme:dark){.statistics-page button[aria-pressed=true]{background:#234b3d;color:#d5eee4}.statistics-filters select{color:var(--ink)}}
+
+.statistics-ranking,.statistics-chart,.statistics-filters{border-radius:var(--page-radius);padding:var(--page-space)}
+.statistics-heading{min-width:0}
+.statistics-history-row{min-width:0;flex-wrap:wrap}
+@media(max-width:420px){.statistics-ranges{grid-template-columns:repeat(2,minmax(0,1fr))}}

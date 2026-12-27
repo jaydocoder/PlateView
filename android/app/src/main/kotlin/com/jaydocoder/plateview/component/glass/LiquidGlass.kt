@@ -3,10 +3,13 @@ package com.jaydocoder.plateview.component.glass
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +24,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,10 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -140,24 +147,41 @@ internal fun glassStyle(material: GlassMaterial, elevated: Boolean = false): Gla
     GlassMaterial.Tinted -> GlassStyle(0.34f, 2.5.dp, 12.dp, 16.dp, 0.08f, 8.dp, 1.2f, 1f, 16.dp, 0.20f, 1.2.dp, 0.17f, 1f, 0.dp, 0.dp, 0.20f, 0.48f, 0.20f, 0.10f, 0.18f)
 }.let { if (elevated && material == GlassMaterial.Surface) glassStyle(GlassMaterial.Elevated, true) else it }
 
+internal fun GlassMaterial.samplesBackdropByDefault(): Boolean =
+    this == GlassMaterial.Pill || this == GlassMaterial.Toolbar || this == GlassMaterial.Menu
+
 internal fun supportsLiquidBackdrop(
     sdkInt: Int,
     manufacturer: String,
     brand: String,
+    lowRam: Boolean = false,
+    hardwareAccelerated: Boolean = true,
+    powerSave: Boolean = false,
+    model: String = "",
+    device: String = "",
 ): Boolean {
-    if (sdkInt != Build.VERSION_CODES.VANILLA_ICE_CREAM) return false
+    if (lowRam || !hardwareAccelerated || powerSave) return false
+    val maker = manufacturer.trim().uppercase()
+    val deviceBrand = brand.trim().uppercase()
+    if (sdkInt == Build.VERSION_CODES.BAKLAVA) {
+        return maker == "OPPO" && deviceBrand == "OPPO" && model.equals("PKM110", ignoreCase = true) &&
+            device.equals("OP5DD7L1", ignoreCase = true)
+    }
     val blocked = setOf("HONOR", "HUAWEI", "REALME", "OPPO", "VIVO")
-    return manufacturer.trim().uppercase() !in blocked && brand.trim().uppercase() !in blocked
+    return sdkInt == Build.VERSION_CODES.VANILLA_ICE_CREAM && maker !in blocked && deviceBrand !in blocked
 }
 
-internal fun shouldUseLiquidBackdrop(context: Context): Boolean {
-    val activityManager = context.getSystemService(ActivityManager::class.java)
-    return supportsLiquidBackdrop(
+internal fun shouldUseLiquidBackdrop(context: Context, hardwareAccelerated: Boolean): Boolean =
+    supportsLiquidBackdrop(
         sdkInt = Build.VERSION.SDK_INT,
         manufacturer = Build.MANUFACTURER,
         brand = Build.BRAND,
-    ) && activityManager?.isLowRamDevice != true
-}
+        lowRam = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true,
+        hardwareAccelerated = hardwareAccelerated,
+        powerSave = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true,
+        model = Build.MODEL,
+        device = Build.DEVICE,
+    )
 
 @Composable
 fun LiquidGlassScaffold(
@@ -169,65 +193,38 @@ fun LiquidGlassScaffold(
 fun GlassBackdropHost(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
-) = GlassBackdrop(modifier, content)
+) = GlassBackdrop(modifier, content = content)
 
 @Composable
 fun GlassBackdrop(
     modifier: Modifier = Modifier,
+    backgroundContent: @Composable BoxScope.() -> Unit = {},
     content: @Composable BoxScope.() -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val renderMode = remember(context, view.isHardwareAccelerated) {
-        if (shouldUseLiquidBackdrop(context) && view.isHardwareAccelerated) {
-            GlassRenderMode.BackdropBlur
-        } else {
-            GlassRenderMode.Static
-        }
+    val renderMode = if (shouldUseLiquidBackdrop(context, view.isHardwareAccelerated)) {
+        GlassRenderMode.BackdropBlur
+    } else {
+        GlassRenderMode.Static
     }
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "低频背景光晕")
-    val drift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(18_000),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "低频背景漂移",
-    )
     val background = androidx.compose.ui.graphics.Brush.radialGradient(
         colors = listOf(
             MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
             MaterialTheme.colorScheme.secondary.copy(alpha = 0.06f),
             Color.Transparent,
         ),
-        center = androidx.compose.ui.geometry.Offset(0.20f + drift * 0.12f, 0.12f),
+        center = Offset(0.26f, 0.12f),
         radius = 900f,
     )
-    if (renderMode == GlassRenderMode.BackdropBlur) {
-        val backdrop = rememberLayerBackdrop()
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .layerBackdrop(backdrop)
-                .background(MaterialTheme.colorScheme.background),
-        ) {
-            Box(Modifier.fillMaxSize().background(background))
-            CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
-                content()
-            }
+    val backdrop = if (renderMode == GlassRenderMode.BackdropBlur) rememberLayerBackdrop() else null
+    Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // 玻璃消费者必须在采样源之外，避免渲染节点回读自身。
+        val source = Modifier.matchParentSize()
+        Box((if (backdrop != null) source.layerBackdrop(backdrop) else source).background(background)) {
+            backgroundContent()
         }
-    } else {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-        ) {
-            Box(Modifier.fillMaxSize().background(background))
-            CompositionLocalProvider(LocalLiquidBackdrop provides null) {
-                content()
-            }
-        }
+        CompositionLocalProvider(LocalLiquidBackdrop provides backdrop, content = { content() })
     }
 }
 
@@ -252,9 +249,11 @@ fun GlassSurface(
     pressedGlow: Float = 0f,
     showEdge: Boolean = true,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    sampleBackdrop: Boolean = material.samplesBackdropByDefault(),
+    contentBackdrop: Backdrop? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val backdrop = LocalLiquidBackdrop.current
+    val backdrop = (contentBackdrop ?: LocalLiquidBackdrop.current).takeIf { sampleBackdrop }
     val style = glassStyle(material, elevated)
     val levelAlpha = when (level) {
         GlassSurfaceLevel.Page -> 0.86f
@@ -262,16 +261,22 @@ fun GlassSurface(
         GlassSurfaceLevel.Block -> 1.06f
         GlassSurfaceLevel.Inset -> 0.94f
     }
-    val alpha = (opacity?.coerceIn(0f, 1f) ?: style.tintAlpha) * levelAlpha
+    val scheme = MaterialTheme.colorScheme
+    val alpha = ((opacity?.coerceIn(0f, 1f) ?: style.tintAlpha) * levelAlpha).coerceIn(0f, 1f)
     val tint = when {
         color == Color.Transparent -> Color.Transparent
-        color == MaterialTheme.colorScheme.background || color == MaterialTheme.colorScheme.surface -> Color.White.copy(alpha = alpha)
+        color == scheme.background || color == scheme.surface -> scheme.surface.copy(alpha = alpha.coerceAtLeast(0.68f))
         else -> color.copy(alpha = alpha)
     }
-    // 玻璃材质在 Surface 外层绘制，保证裁剪、模糊和边缘高光使用同一形状。
+    val solid = when (color) {
+        Color.Transparent -> Color.Transparent
+        scheme.background, scheme.surface -> if (level == GlassSurfaceLevel.Inset) scheme.surfaceContainer else scheme.surface
+        else -> tint.compositeOver(scheme.surface)
+    }
+    // 内容层不读取背景；静态路径直接绘制实体表面。
     val materialModifier = modifier.clip(shape).let { clipped ->
         if (backdrop == null) {
-            clipped.background(tint)
+            clipped.background(solid)
         } else {
             clipped.drawBackdrop(
                 backdrop = backdrop,
@@ -414,6 +419,7 @@ fun LiquidGlassInput(
     singleLine: Boolean = true,
     enabled: Boolean = true,
     readOnly: Boolean = false,
+    sampleBackdrop: Boolean = false,
 ) {
     val shape = RoundedCornerShape(PlateViewDimensions.cornerExtraLarge)
     GlassSurface(
@@ -422,6 +428,7 @@ fun LiquidGlassInput(
         elevated = true,
         material = GlassMaterial.Input,
         level = GlassSurfaceLevel.Inset,
+        sampleBackdrop = sampleBackdrop,
     ) {
         OutlinedTextField(
             value = value,
@@ -472,7 +479,7 @@ fun LiquidGlassSegmentedControl(
 fun LiquidGlassBottomBar(
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
-) = GlassNavigationBar(modifier, content)
+) = GlassNavigationBar(modifier, content = content)
 
 @Composable
 fun LiquidGlassDialog(
@@ -482,8 +489,11 @@ fun LiquidGlassDialog(
     content: @Composable BoxScope.() -> Unit,
 ) {
     Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        val appeared = remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { appeared.value = true }
+        val dialogOpacity = animateFloatAsState(if (appeared.value) 1f else 0f, tween(200), label = "确认弹层淡入")
         GlassSurface(
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth().graphicsLayer { alpha = dialogOpacity.value },
             shape = RoundedCornerShape(PlateViewDimensions.cornerExtraLarge),
             elevated = true,
             material = GlassMaterial.Alert,
@@ -501,8 +511,10 @@ fun GlassPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     transparent: Boolean = false,
+    emphasizeSelection: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val selectedFill = selected && emphasizeSelection && !transparent
     val view = LocalView.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -522,8 +534,12 @@ fun GlassPill(
             },
         shape = shape,
         elevated = selected && !transparent,
-        color = if (transparent || selected) Color.Transparent else MaterialTheme.colorScheme.surface,
-        opacity = if (transparent) 0f else if (selected) 0.14f else 0.22f,
+        color = when {
+            selectedFill -> MaterialTheme.colorScheme.secondaryContainer
+            transparent || selected -> Color.Transparent
+            else -> MaterialTheme.colorScheme.surface
+        },
+        opacity = if (selectedFill) 1f else if (transparent) 0f else if (selected) 0.14f else 0.22f,
         material = if (selected) GlassMaterial.Lens else GlassMaterial.Pill,
         pressedGlow = if (pressed) 1f else 0f,
         content = content,
@@ -553,14 +569,21 @@ fun LiquidGlassIconButton(
 @Composable
 fun GlassNavigationBar(
     modifier: Modifier = Modifier,
+    contentBackdrop: Backdrop? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     GlassSurface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(PlateViewDimensions.cornerExtraLarge),
+        modifier = modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(50), clip = false),
+        shape = RoundedCornerShape(50),
         elevated = true,
-        opacity = 0.42f,
-        material = GlassMaterial.Pill,
+        color = MaterialTheme.colorScheme.surfaceBright,
+        opacity = 0.48f,
+        borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f).let {
+            if (MaterialTheme.colorScheme.background.luminance() >= 0.5f) Color.White else it
+        },
+        borderOpacity = 0.72f,
+        material = if (contentBackdrop == null) GlassMaterial.Pill else GlassMaterial.Toolbar,
+        contentBackdrop = contentBackdrop,
         level = GlassSurfaceLevel.Block,
     ) {
         Row(
@@ -583,11 +606,16 @@ fun RowScope.GlassNavigationItem(
 ) {
     val view = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
     Column(
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(50))
+            .background(
+                if (selected) Color.White.copy(
+                    alpha = if (MaterialTheme.colorScheme.background.luminance() >= 0.5f) 0.44f else 0.16f,
+                ) else Color.Transparent,
+            )
+            .heightIn(min = 48.dp)
             .testTag("glass_navigation_item_$label")
             .clickable(
                 interactionSource = interactionSource,
@@ -604,34 +632,27 @@ fun RowScope.GlassNavigationItem(
     ) {
         Box(
             modifier = Modifier
-                .size(width = 64.dp, height = 32.dp)
+                .widthIn(max = 64.dp)
+                .fillMaxWidth()
+                .heightIn(min = 32.dp)
                 .clip(RoundedCornerShape(50))
                 .testTag("glass_navigation_icon_container_$label"),
             contentAlignment = Alignment.Center,
         ) {
-            if (selected) {
-                GlassSurface(
-                    modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(50),
-                    material = GlassMaterial.Lens,
-                    level = GlassSurfaceLevel.Inset,
-                    pressedGlow = if (pressed) 1f else 0f,
-                ) {}
-            }
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 modifier = Modifier
                     .size(21.dp)
                     .testTag("glass_navigation_icon_$label"),
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Text(
             text = label,
             modifier = Modifier.padding(top = 2.dp),
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -740,6 +761,7 @@ fun GlassSemanticBadge(
 @Composable
 fun GlassDetailHeader(
     modifier: Modifier = Modifier,
+    sampleBackdrop: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     GlassSurface(
@@ -747,6 +769,7 @@ fun GlassDetailHeader(
         shape = RoundedCornerShape(PlateViewDimensions.cornerLarge),
         material = GlassMaterial.Elevated,
         level = GlassSurfaceLevel.Block,
+        sampleBackdrop = sampleBackdrop,
         content = content,
     )
 }
@@ -756,6 +779,9 @@ fun GlassDetailHeader(
 fun GlassDetailBlock(
     modifier: Modifier = Modifier,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    sampleBackdrop: Boolean = false,
+    horizontalPadding: Dp = PlateViewDimensions.itemSpacing,
+    color: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     GlassSurface(
@@ -763,10 +789,16 @@ fun GlassDetailBlock(
         shape = RoundedCornerShape(PlateViewDimensions.cornerLarge),
         material = GlassMaterial.Elevated,
         level = GlassSurfaceLevel.Block,
+        color = color ?: MaterialTheme.colorScheme.background,
+        opacity = color?.let { 1f },
+        sampleBackdrop = sampleBackdrop,
         contentColor = contentColor,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(PlateViewDimensions.itemSpacing),
+            modifier = Modifier.fillMaxWidth().padding(
+                horizontal = horizontalPadding,
+                vertical = PlateViewDimensions.itemSpacing,
+            ),
             verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.compactSpacing),
             content = content,
         )
@@ -777,6 +809,8 @@ fun GlassDetailBlock(
 @Composable
 fun GlassDetailInset(
     modifier: Modifier = Modifier,
+    sampleBackdrop: Boolean = false,
+    color: Color? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     GlassSurface(
@@ -784,7 +818,9 @@ fun GlassDetailInset(
         shape = RoundedCornerShape(PlateViewDimensions.cornerMedium),
         material = GlassMaterial.Regular,
         level = GlassSurfaceLevel.Inset,
-        opacity = 0.16f,
+        color = color ?: MaterialTheme.colorScheme.background,
+        opacity = if (color == null) 0.16f else 1f,
+        sampleBackdrop = sampleBackdrop,
         content = content,
     )
 }

@@ -333,16 +333,11 @@ class SearchViewModel @Inject constructor(
                     }
                 }
                 val relevant = relevantKinds.mapNotNull(states::get)
-                val newestConfirmation = relevant.maxOfOrNull { it.lastConfirmedAtEpochMillis } ?: 0L
                 _uiState.update { state ->
                     state.copy(
                         freshnessLabel = when {
-                            relevant.any { it.status == CatalogSyncStatus.SYNCING } -> "发现更新，正在同步"
-                            relevant.any { it.status == CatalogSyncStatus.CHECKING } -> "正在确认最新数据"
-                            relevant.any { it.status == CatalogSyncStatus.OUTDATED } -> "发现更新，等待同步"
                             relevant.any { it.status in setOf(CatalogSyncStatus.OFFLINE_STALE, CatalogSyncStatus.FAILED) } -> "数据未确认，请谨慎核验"
-                            newestConfirmation > 0 -> "数据已确认 · ${formatConfirmationTime(newestConfirmation)}"
-                            else -> "正在确认最新数据"
+                            else -> null
                         },
                         dataConfirmed = relevant.isNotEmpty() && relevant.all { it.isConfirmed() || it.status == CatalogSyncStatus.PERMISSION_REVOKED },
                     )
@@ -384,8 +379,6 @@ class SearchViewModel @Inject constructor(
     }
 }
 
-private fun formatConfirmationTime(epochMillis: Long): String =
-    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date(epochMillis))
 
 private fun elapsedRealtimeMillis(): Long = System.nanoTime() / 1_000_000L
 

@@ -57,6 +57,8 @@ class NetworkAdminRepository @Inject constructor(
             it.userCount,
             it.importBatchCount,
             it.isPrimaryAdministrator,
+            it.canReadUsers,
+            it.canReadAudit,
             it.showSchedulePlanner,
             it.showWechatSync,
             it.updatedAt,

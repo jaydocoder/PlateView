@@ -3,7 +3,7 @@ import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page) {
   await page.route("**/auth/web-refresh", route => route.fulfill({ json: { accessToken: "test-token" } }));
   await page.route("**/auth/profile", route => route.fulfill({ json: { id: 1, username: "普通管理员", role: "ADMIN" } }));
-  await page.route("**/admin/dashboard-summary", route => route.fulfill({ json: {} }));
+  await page.route("**/admin/dashboard-summary", route => route.fulfill({ json: { canReadAudit: true } }));
 }
 async function openAudit(page: Page) {
   await page.goto("admin");

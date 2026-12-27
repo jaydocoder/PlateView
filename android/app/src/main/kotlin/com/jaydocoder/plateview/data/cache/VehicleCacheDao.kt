@@ -41,7 +41,10 @@ interface VehicleCacheDao {
     @Query("SELECT * FROM vehicle_catalog_state WHERE userId = :userId")
     suspend fun getCatalogState(userId: Long): VehicleCatalogStateEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @androidx.room.RawQuery
+    suspend fun searchSummaries(query: androidx.sqlite.db.SupportSQLiteQuery): List<com.jaydocoder.plateview.domain.vehicle.VehicleCandidate>
+
+    @androidx.room.Upsert
     suspend fun insertSnapshots(items: List<VehicleSnapshotCacheEntity>)
 
     @Query("DELETE FROM vehicle_snapshot_cache WHERE userId = :userId AND generation = :generation AND vehicleId IN (:vehicleIds)")

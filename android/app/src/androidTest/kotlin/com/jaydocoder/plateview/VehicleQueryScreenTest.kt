@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -369,7 +370,12 @@ class VehicleQueryScreenTest {
         composeRule.onNodeWithTag("vehicle_detail_identity_banner").assertIsDisplayed()
         composeRule.onNodeWithTag("vehicle_detail_identity_glass_panel").assertIsDisplayed()
         composeRule.onNodeWithTag("vehicle_detail_section_村民核验信息").assertIsDisplayed()
+        assertDetailFieldInset("村民核验信息", "身份证号")
         composeRule.onNodeWithContentDescription("景区道路插画").assertIsDisplayed()
+        val imageBounds = composeRule.onNodeWithContentDescription("景区道路插画").getUnclippedBoundsInRoot()
+        val panelBounds = composeRule.onNodeWithTag("vehicle_detail_identity_glass_panel").getUnclippedBoundsInRoot()
+        assertTrue("车牌面板应叠在风景图内", panelBounds.top > imageBounds.top && panelBounds.bottom <= imageBounds.bottom)
+        assertTrue("车牌面板右侧应露出风景", panelBounds.right < imageBounds.right)
         composeRule.onAllNodesWithTag("vehicle_plate_badge", useUnmergedTree = true).assertCountEquals(1)
         composeRule.onNodeWithText("测试姓名").assertIsDisplayed()
         composeRule.onNodeWithText("测试证件号").assertIsDisplayed()
@@ -402,6 +408,7 @@ class VehicleQueryScreenTest {
 
         composeRule.onNodeWithContentDescription("黄色号牌", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("vehicle_detail_field_号牌颜色").assertIsDisplayed()
+        assertDetailFieldInset("车辆信息", "号牌颜色")
         composeRule.onAllNodesWithText("黄色").assertCountEquals(1)
     }
 
@@ -507,11 +514,21 @@ class VehicleQueryScreenTest {
                 )
             }
         }
+        assertDetailFieldInset("长期车辆通行信息", "单位名称")
 
         composeRule.onNodeWithText(passageDetails).assertIsDisplayed()
         composeRule.onNodeWithText(longRemarks).assertIsDisplayed()
         composeRule.onNodeWithTag("vehicle_detail_field_通行说明").assertHeightIsAtLeast(100.dp)
         composeRule.onNodeWithTag("vehicle_detail_top_bar").assertIsDisplayed()
+    }
+
+    private fun assertDetailFieldInset(title: String, label: String) {
+        val section = composeRule.onNodeWithTag("vehicle_detail_section_$title").getUnclippedBoundsInRoot()
+        val field = composeRule.onNodeWithTag("vehicle_detail_field_$label").getUnclippedBoundsInRoot()
+        assertTrue(
+            "$title 的字段左右应各留约 16dp",
+            field.left - section.left in 15.dp..17.dp && section.right - field.right in 15.dp..17.dp,
+        )
     }
 
     @Test

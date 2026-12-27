@@ -1,6 +1,11 @@
 package com.jaydocoder.plateview
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -29,6 +34,24 @@ import org.junit.Test
 class StatisticsScreenTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun 深色大字统计保留完整类别和日期筛选() {
+        var range: StatisticsRange? = null
+        composeRule.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 2f)) {
+                PlateViewTheme(useDarkTheme = true) {
+                    StatisticsScreen(state(null), onRange = { range = it }, onCategory = {}, onScope = {})
+                }
+            }
+        }
+        composeRule.onNodeWithTag("statistics_content_list").performScrollToNode(hasTestTag("statistics_time_range_ALL_TIME"))
+        composeRule.onNodeWithTag("statistics_time_range_ALL_TIME").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { org.junit.Assert.assertEquals(StatisticsRange.ALL_TIME, range) }
+        composeRule.onNodeWithTag("statistics_content_list").performScrollToNode(hasTestTag("statistics_category_list"))
+        composeRule.onNodeWithTag("statistics_category_list").assertIsDisplayed()
+    }
 
     @Test
     fun 全部类别显示柱状图和历史搜索并可通过下拉菜单选择类别() {

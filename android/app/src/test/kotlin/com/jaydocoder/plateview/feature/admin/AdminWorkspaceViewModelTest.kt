@@ -98,7 +98,7 @@ class AdminWorkspaceViewModelTest {
 
     @Test
     fun `其他管理员加载概览时不显示排班规划入口`() = runTest {
-        val viewModel = createViewModel(username = "test10")
+        val viewModel = createViewModel(repository = FakeAdminRepository(canManageAccounts = false), username = "test10")
 
         advanceUntilIdle()
 
@@ -195,20 +195,55 @@ class AdminWorkspaceViewModelTest {
     }
 
     @Test
-    fun `其他管理员新建用户时不能设置真实姓名和排班入口`() = runTest {
-        val viewModel = createViewModel(username = "manager2")
+    fun `其他管理员不能进入账号管理也不能设置真实姓名和排班入口`() = runTest {
+        val viewModel = createViewModel(repository = FakeAdminRepository(canManageAccounts = false), username = "manager2")
         viewModel.selectTab(AdminTab.Users)
         advanceUntilIdle()
 
-        assertEquals(AdminTab.Users, viewModel.uiState.value.tab)
+        assertEquals(AdminTab.Dashboard, viewModel.uiState.value.tab)
         viewModel.createUser()
 
-        assertTrue(!viewModel.uiState.value.userEditor!!.canEditProfile)
+        assertTrue(viewModel.uiState.value.userEditor?.canEditProfile != true)
+    }
+
+    @Test
+    fun `普通管理员不能进入账号管理或操作审计`() = runTest {
+        val repository = FakeAdminRepository(canManageAccounts = false)
+        val viewModel = createViewModel(repository = repository, username = "manager2")
+        advanceUntilIdle()
+
+        viewModel.selectTab(AdminTab.Users)
+        assertEquals(AdminTab.Dashboard, viewModel.uiState.value.tab)
+        viewModel.selectTab(AdminTab.Audit)
+        advanceUntilIdle()
+
+        assertEquals(AdminTab.Dashboard, viewModel.uiState.value.tab)
+        assertEquals(0, repository.userListRequestCount)
+        assertTrue(repository.auditOffsets.isEmpty())
+    }
+
+    @Test
+    fun `主管理员可以进入账号管理与操作审计`() = runTest {
+        val repository = FakeAdminRepository()
+        val viewModel = createViewModel(repository = repository, username = "second-super-admin")
+        advanceUntilIdle()
+
+        viewModel.selectTab(AdminTab.Users)
+        advanceUntilIdle()
+        assertEquals(AdminTab.Users, viewModel.uiState.value.tab)
+        assertEquals(1, repository.userListRequestCount)
+        viewModel.createUser()
+        assertTrue(viewModel.uiState.value.userEditor!!.canEditProfile)
+
+        viewModel.selectTab(AdminTab.Audit)
+        advanceUntilIdle()
+        assertEquals(AdminTab.Audit, viewModel.uiState.value.tab)
+        assertEquals(listOf(0), repository.auditOffsets)
     }
 
     @Test
     fun `其他管理员不能进入主管理员专属模块`() = runTest {
-        val viewModel = createViewModel(username = "manager2")
+        val viewModel = createViewModel(repository = FakeAdminRepository(canManageAccounts = false), username = "manager2")
         advanceUntilIdle()
 
         viewModel.selectTab(AdminTab.DataAccess)
@@ -610,6 +645,7 @@ class AdminWorkspaceViewModelTest {
 }
 
 private class FakeAdminRepository(
+    private val canManageAccounts: Boolean = true,
     private val updateUserFailure: Throwable? = null,
     private val vehiclePages: List<List<ManagedVehicleSummary>> = emptyList(),
     private val vehicleTotal: Int = 1,
@@ -656,13 +692,15 @@ private class FakeAdminRepository(
         vehicleCount = vehicleTotal,
         userCount = 1,
         importBatchCount = 1,
-        isPrimaryAdministrator = true,
-        showSchedulePlanner = true,
-        showWechatSync = true,
+        isPrimaryAdministrator = canManageAccounts,
+        canReadUsers = canManageAccounts,
+        canReadAudit = canManageAccounts,
+        showSchedulePlanner = canManageAccounts,
+        showWechatSync = canManageAccounts,
         updatedAt = "2026-09-23T00:00:00Z",
         revision = 1,
-    )
 
+    )
     override suspend fun getVehicleCreationCapabilities(accessToken: String): VehicleCreationCapabilities {
         creationCapabilitiesRequestCount += 1
         return creationCapabilities

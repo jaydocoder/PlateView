@@ -49,3 +49,10 @@ data class LongTermProfile(
     val passageDetails: String?,
     val remarks: String?,
 )
+/** 防止历史缓存或异常接口数据把非村民车辆误标为村民车辆。 */
+internal fun VehicleDetail.withCategorySafeProfiles(): VehicleDetail =
+    if (category == "RESIDENT") {
+        copy(longTermProfile = null)
+    } else {
+        copy(residentProfile = null)
+    }

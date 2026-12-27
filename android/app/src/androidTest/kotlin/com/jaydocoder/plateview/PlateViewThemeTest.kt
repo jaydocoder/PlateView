@@ -2,6 +2,17 @@ package com.jaydocoder.plateview
 
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
+import com.jaydocoder.plateview.component.glass.GlassSurface
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -77,6 +88,30 @@ class PlateViewThemeTest {
             assertEquals(Color(0xFFDFEBE3), surfaceContainerHigh)
             assertEquals(Color(0xFFD6E5DC), surfaceContainerHighest)
             assertEquals(Color.Transparent, surfaceTint)
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun 实色内容表面随浅深色切换并保持不透明() {
+        val dark = mutableStateOf(false)
+        var expected = Color.Transparent
+        composeRule.setContent {
+            PlateViewTheme(useDarkTheme = dark.value) {
+                val color = MaterialTheme.colorScheme.surface
+                SideEffect { expected = color }
+                GlassSurface(
+                    modifier = Modifier.size(96.dp).testTag("solid_material"),
+                    sampleBackdrop = false,
+                    showEdge = false,
+                ) {}
+            }
+        }
+        repeat(2) { index ->
+            val target = composeRule.runOnIdle { expected.toArgb() }
+            val pixels = composeRule.onNodeWithTag("solid_material").captureToImage().toPixelMap()
+            assertEquals(target, pixels[pixels.width / 2, pixels.height / 2].toArgb())
+            if (index == 0) composeRule.runOnIdle { dark.value = true }
         }
     }
 }
