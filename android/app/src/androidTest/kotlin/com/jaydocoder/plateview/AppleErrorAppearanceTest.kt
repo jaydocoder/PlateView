@@ -7,6 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasText
 import com.jaydocoder.plateview.feature.profile.ProfileScreen
 import com.jaydocoder.plateview.feature.profile.ProfileUiState
 import com.jaydocoder.plateview.feature.vehicle.VehicleDetailContent
@@ -174,10 +178,12 @@ class AppleErrorAppearanceTest {
             )
         }
         compose.onNodeWithContentDescription("编辑账号资料").performScrollTo().performClick()
-        compose.onNodeWithText("用户名").performClick()
-        compose.onNodeWithTag("profile_save").performClick()
-        compose.onNodeWithText(message).assertIsDisplayed()
-        compose.onNodeWithContentDescription("返回账号资料").assertIsDisplayed()
+        compose.onNodeWithTag("profile_username").performTextReplacement("新的测试账号")
+        compose.onNodeWithTag("profile_editor_list").performScrollToNode(hasTestTag("profile_save"))
+        compose.onNodeWithTag("profile_save").performScrollTo().performClick()
+        compose.onNodeWithTag("profile_editor_list").performScrollToNode(hasText(message))
+        compose.onNodeWithText(message).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回我的页面").assertIsDisplayed()
     }
 
     private fun verifyStatistics(dark: Boolean) {

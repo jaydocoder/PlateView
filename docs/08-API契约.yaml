@@ -350,6 +350,45 @@ paths:
       deprecated: false
       security:
       - plateviewBearer: []
+  /client/catalog-events:
+    get:
+      tags:
+      - ClientPolicy
+      summary: 订阅客户端目录变更提示
+      description: ready 和 catalog-changed 的数据均为固定空对象；每 15 秒发送保活注释。不重放事件；收到提示或重连时重新读取 /client/catalog-state，轮询不停止。
+      parameters: []
+      responses:
+        '200':
+          description: 目录提示流（无业务数据）
+          headers: {}
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                title: String
+        '401':
+          headers: {}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/com.jaydocoder.plateview.server.infrastructure.web.ApiErrorResponse'
+        '429':
+          description: 连接数超限，遵守 Retry-After
+          headers: {}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/com.jaydocoder.plateview.server.infrastructure.web.ApiErrorResponse'
+        '503':
+          description: 流未启用或暂不可用，遵守 Retry-After
+          headers: {}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/com.jaydocoder.plateview.server.infrastructure.web.ApiErrorResponse'
+      deprecated: false
+      security:
+      - plateviewBearer: []
   /client/cache-reset/ack:
     post:
       tags:
@@ -3434,6 +3473,69 @@ paths:
       deprecated: false
       security:
       - plateviewBearer: []
+  /admin/wechat-sync/passage-sender-candidates:
+    get:
+      tags:
+      - WorkOrder
+      summary: 按已采集群查询通行发送者候选账号
+      parameters:
+      - name: sourceKey
+        in: query
+        description: 已采集群标识
+        required: true
+        deprecated: false
+        explode: false
+        schema:
+          type: string
+          title: String
+      - name: query
+        in: query
+        description: 昵称或账号的子串，最多 255 个字符
+        required: false
+        deprecated: false
+        explode: false
+        schema:
+          type: string
+          title: String
+      - name: offset
+        in: query
+        description: 跳过账号数，默认 0，范围 0 至 1000000
+        required: false
+        deprecated: false
+        explode: false
+        schema:
+          type: integer
+          format: int32
+          title: Int
+      - name: limit
+        in: query
+        description: 每页账号数，默认 50，范围 1 至 100
+        required: false
+        deprecated: false
+        explode: false
+        schema:
+          type: integer
+          format: int32
+          title: Int
+      responses:
+        '200':
+          headers: {}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/com.jaydocoder.plateview.server.workorder.WechatPassageSenderCandidates'
+        '400':
+          description: 查询参数无效
+          headers: {}
+        '403':
+          description: 无主管理员权限
+          headers: {}
+        '401':
+          description: 未认证或登录状态已失效
+          headers: {}
+      deprecated: false
+      security:
+      - plateviewBearer: []
   /admin/wechat-sync/passage-senders:
     get:
       tags:
@@ -3477,6 +3579,33 @@ paths:
       responses:
         '204':
           description: 已保存
+          headers: {}
+        '401':
+          description: 未认证或登录状态已失效
+          headers: {}
+      deprecated: false
+      security:
+      - plateviewBearer: []
+    delete:
+      tags:
+      - WorkOrder
+      summary: 全局移除通行发送者配置，保留原始聊天
+      parameters:
+      - name: senderUsername
+        in: path
+        description: 发送者标识
+        required: true
+        deprecated: false
+        explode: false
+        schema:
+          type: string
+          title: String
+      responses:
+        '204':
+          description: 配置已移除或不存在
+          headers: {}
+        '403':
+          description: 无主管理员权限
           headers: {}
         '401':
           description: 未认证或登录状态已失效
@@ -4982,6 +5111,12 @@ components:
     com.jaydocoder.plateview.server.admin.AdminDashboardSummaryResponse:
       type: object
       properties:
+        canReadAudit:
+          type: boolean
+          title: Boolean
+        canReadUsers:
+          type: boolean
+          title: Boolean
         importBatchCount:
           type: integer
           format: int32
@@ -5011,6 +5146,8 @@ components:
           format: int32
           title: Int
       required:
+      - canReadAudit
+      - canReadUsers
       - importBatchCount
       - isPrimaryAdministrator
       - revision
@@ -5938,6 +6075,11 @@ components:
         matchedSnippet:
           type: string
           title: String
+        passageSenderAlias:
+          type:
+          - 'null'
+          - string
+          title: String
         plateNumbers:
           type: array
           items:
@@ -6089,6 +6231,11 @@ components:
           title: Int
         parseQuality:
           type: string
+          title: String
+        passageSenderAlias:
+          type:
+          - 'null'
+          - string
           title: String
         people:
           type: array
@@ -7237,6 +7384,34 @@ components:
       required:
       - recordId
       title: ImageAssociationRequest
+    com.jaydocoder.plateview.server.workorder.WechatPassageSenderCandidate:
+      type: object
+      properties:
+        displayName:
+          type: string
+          title: String
+        senderUsername:
+          type: string
+          title: String
+      required:
+      - displayName
+      - senderUsername
+      title: WechatPassageSenderCandidate
+    com.jaydocoder.plateview.server.workorder.WechatPassageSenderCandidates:
+      type: object
+      properties:
+        hasMore:
+          type: boolean
+          title: Boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/com.jaydocoder.plateview.server.workorder.WechatPassageSenderCandidate'
+          title: List<WechatPassageSenderCandidate>
+      required:
+      - hasMore
+      - items
+      title: WechatPassageSenderCandidates
     com.jaydocoder.plateview.server.workorder.WechatPassageSenderResponse:
       type: object
       properties:

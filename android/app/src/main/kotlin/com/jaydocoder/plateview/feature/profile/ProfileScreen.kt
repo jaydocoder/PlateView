@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.widget.ImageView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.ManageAccounts
+import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Visibility
@@ -89,6 +91,7 @@ import java.io.File
 fun ProfileRoute(
     onNavigateUp: () -> Unit,
     onOpenAdmin: (() -> Unit)?,
+    onOpenStatistics: () -> Unit,
     onCheckForUpdate: () -> Unit,
     onLogout: () -> Unit,
     viewModel: ProfileViewModel = hiltViewModel(),
@@ -98,6 +101,7 @@ fun ProfileRoute(
         state = state,
         onNavigateUp = onNavigateUp,
         onOpenAdmin = onOpenAdmin,
+        onOpenStatistics = onOpenStatistics,
         onCheckForUpdate = onCheckForUpdate,
         onLogout = onLogout,
         onUploadAvatar = viewModel::uploadAvatar,
@@ -117,6 +121,7 @@ internal fun ProfileScreen(
     onUploadAvatar: (Uri) -> Unit,
     onDeleteAvatar: () -> Unit,
     onSaveProfile: (String, String?, String?) -> Unit,
+    onOpenStatistics: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var showAccountSettings by remember { mutableStateOf(false) }
@@ -127,6 +132,7 @@ internal fun ProfileScreen(
         AccountSettingsScreen(
             username = state.username,
             error = state.error,
+            saving = state.saving,
             onNavigateUp = { showAccountSettings = false },
             onSave = onSaveProfile,
         )
@@ -197,6 +203,12 @@ internal fun ProfileScreen(
                             onClick = openAdmin,
                         )
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    ProfileActionRow(
+                        title = "查询统计",
+                        icon = Icons.Outlined.QueryStats,
+                        onClick = onOpenStatistics,
+                    )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     ProfileActionRow(
                         title = "软件更新",
@@ -423,101 +435,36 @@ private fun LogoutConfirmationDialog(
     }
 }
 
-private enum class AccountEditTarget {
-    Username,
-    Password,
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountSettingsScreen(
     username: String,
     error: String?,
-    onNavigateUp: () -> Unit,
-    onSave: (String, String?, String?) -> Unit,
-) {
-    var target by remember { mutableStateOf<AccountEditTarget?>(null) }
-    target?.let { currentTarget ->
-        AccountValueEditorScreen(
-            target = currentTarget,
-            username = username,
-            error = error,
-            onNavigateUp = { target = null },
-            onSave = onSave,
-        )
-        return
-    }
-    Scaffold(
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text("账号资料") },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateUp) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回我的页面")
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = padding.calculateTopPadding() + 12.dp,
-                bottom = padding.calculateBottomPadding() + 24.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                GlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    elevated = true,
-                ) {
-                    Column {
-                    ProfileActionRow(
-                        title = "用户名",
-                        icon = Icons.Outlined.Person,
-                        onClick = { target = AccountEditTarget.Username },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                    ProfileActionRow(
-                        title = "登录密码",
-                        icon = Icons.Outlined.Key,
-                        onClick = { target = AccountEditTarget.Password },
-                    )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AccountValueEditorScreen(
-    target: AccountEditTarget,
-    username: String,
-    error: String?,
+    saving: Boolean,
     onNavigateUp: () -> Unit,
     onSave: (String, String?, String?) -> Unit,
 ) {
     var editedUsername by remember(username) { mutableStateOf(username) }
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
-    val isUsername = target == AccountEditTarget.Username
-    val canSave = if (isUsername) editedUsername.isNotBlank() else currentPassword.isNotBlank() && newPassword.isNotBlank()
+    var confirmation by remember { mutableStateOf("") }
+    val changesPassword = currentPassword.isNotEmpty() || newPassword.isNotEmpty() || confirmation.isNotEmpty()
+    val passwordValid = !changesPassword || (
+        currentPassword.isNotBlank() && newPassword.isNotBlank() && newPassword == confirmation
+    )
+    val canSave = !saving && editedUsername.isNotBlank() && passwordValid &&
+        (editedUsername.trim() != username || changesPassword)
+    BackHandler(onBack = onNavigateUp)
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text(if (isUsername) "修改用户名" else "修改密码") },
+                title = { Text("编辑账号资料") },
                 navigationIcon = {
                     IconButton(onClick = onNavigateUp) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回账号资料")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回我的页面")
                     }
                 },
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -525,35 +472,9 @@ private fun AccountValueEditorScreen(
                 ),
             )
         },
-        bottomBar = {
-            GlassSurface(
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .imePadding(),
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                elevated = true,
-            ) {
-                Button(
-                    onClick = {
-                        if (isUsername) {
-                            onSave(editedUsername.trim(), null, null)
-                        } else {
-                            onSave(username, currentPassword, newPassword)
-                        }
-                    },
-                    enabled = canSave,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                        .testTag("profile_save"),
-                ) {
-                    Text("保存并重新登录")
-                }
-            }
-        },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding().testTag("profile_editor_list"),
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
@@ -567,30 +488,58 @@ private fun AccountValueEditorScreen(
                     Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 }
             }
-            if (isUsername) {
-                item {
-                    ProfileEditorField(label = "新用户名") {
-                        GlassDetailInset(modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(
-                                value = editedUsername,
-                                onValueChange = { editedUsername = it },
-                                singleLine = true,
-                                shape = RoundedCornerShape(18.dp),
-                                colors = profileEditorTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+            item {
+                ProfileEditorField(label = "用户名") {
+                    GlassDetailInset(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = editedUsername,
+                            onValueChange = { editedUsername = it },
+                            enabled = !saving,
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = profileEditorTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("profile_username"),
+                        )
                     }
                 }
-            } else {
-                item {
-                    ProfileEditorField(label = "当前密码") {
-                        PasswordInput(value = currentPassword, onValueChange = { currentPassword = it })
-                    }
+            }
+            item {
+                Text("密码留空则保持不变", style = MaterialTheme.typography.bodyMedium)
+            }
+            item {
+                ProfileEditorField(label = "当前密码") {
+                    PasswordInput(currentPassword, { currentPassword = it }, !saving, "profile_current_password")
                 }
-                item {
-                    ProfileEditorField(label = "新密码") {
-                        PasswordInput(value = newPassword, onValueChange = { newPassword = it })
+            }
+            item {
+                ProfileEditorField(label = "新密码") {
+                    PasswordInput(newPassword, { newPassword = it }, !saving, "profile_new_password")
+                }
+            }
+            item {
+                ProfileEditorField(label = "确认新密码") {
+                    PasswordInput(confirmation, { confirmation = it }, !saving, "profile_confirm_password")
+                }
+                if (confirmation.isNotEmpty() && newPassword != confirmation) {
+                    Text("两次输入的新密码不一致", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(
+                        onClick = {
+                            if (canSave) {
+                                onSave(
+                                    editedUsername.trim(),
+                                    currentPassword.takeIf { changesPassword },
+                                    newPassword.takeIf { changesPassword },
+                                )
+                            }
+                        },
+                        enabled = canSave,
+                        modifier = Modifier.testTag("profile_save"),
+                    ) {
+                        Text(if (saving) "正在保存…" else "保存并重新登录")
                     }
                 }
             }
@@ -607,12 +556,18 @@ private fun ProfileEditorField(label: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun PasswordInput(value: String, onValueChange: (String) -> Unit) {
+private fun PasswordInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean = true,
+    tag: String = "",
+) {
     var visible by remember { mutableStateOf(false) }
     GlassDetailInset(modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
+            enabled = enabled,
             singleLine = true,
             visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
@@ -625,7 +580,7 @@ private fun PasswordInput(value: String, onValueChange: (String) -> Unit) {
             },
             shape = RoundedCornerShape(18.dp),
             colors = profileEditorTextFieldColors(),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag(tag),
         )
     }
 }

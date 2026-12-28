@@ -36,6 +36,59 @@ class WorkOrderServicePostgresTest {
     }
 
     @Test
+    fun `群候选按账号分页且全局删除只清理配置与派生目录`() {
+        val first = "44367002464@chatroom"
+        val second = "31463879194@chatroom"
+        val content = "新H12345 允许通行"
+        fun batch(source: String, name: String, vararg senders: Pair<String?, String?>) {
+            val rows = senders.mapIndexed { i, (account, nickname) ->
+                WorkOrderIncomingMessage("合成-$i", account, null, nickname, content,
+                    Instant.ofEpochSecond(100L + i), i.toString(16).padStart(64, '0'))
+            }
+            service.ingest(WorkOrderMessageBatch(null, null, source, name, 0, "", null, null, null, null, rows))
+        }
+        batch(first, "票务中心工作群", "test-a" to "旧昵称", "test-a" to "新昵称", "test-b" to null, null to "无账号")
+        batch(second, "贾登峪车道口", "test-a" to "另一群昵称", "test-c" to "他群独有")
+        fun candidates(query: String = "", offset: Int = 0, limit: Int = 1) = service.passageSenderCandidates(first, query, offset, limit)
+        assertEquals(WechatPassageSenderCandidates(listOf(WechatPassageSenderCandidate("test-a", "新昵称")), true), candidates())
+        assertEquals(WechatPassageSenderCandidates(listOf(WechatPassageSenderCandidate("test-b", "test-b")), false), candidates(offset = 1))
+        assertEquals("test-a", candidates("新昵").items.single().senderUsername)
+        assertEquals("test-b", candidates("TEST-B").items.single().senderUsername)
+        for (query in listOf("%", "他群独有", content)) assertTrue(candidates(query).items.isEmpty())
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> { candidates(limit = 101) }
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> { candidates(offset = -1) }
+        val config = WechatPassageSender("test-a", "新昵称", "测试称呼", true)
+        fun matchingMessages(type: String) = connection.prepareStatement(
+            "SELECT count(*) FROM wechat_messages WHERE sender_username = 'test-a' AND business_type = ? AND raw_content = ?",
+        ).use { statement ->
+            statement.setString(1, type)
+            statement.setString(2, content)
+            statement.executeQuery().use { it.next(); it.getInt(1) }
+        }
+        service.savePassageSender(config)
+        val enabledRevision = service.catalogVersion()
+        connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT count(*) FROM wechat_messages WHERE sender_username = 'test-a' AND catalog_revision > 0").use {
+                assertTrue(it.next())
+                assertEquals(3, it.getInt(1))
+            }
+        }
+        val aliases = service.searchMessages("测试称呼", 0, 10).records
+        assertEquals(3, aliases.size)
+        assertTrue(aliases.all { it.passageSenderAlias == "测试称呼" })
+        service.savePassageSender(config)
+        assertEquals(enabledRevision, service.catalogVersion())
+        assertEquals(3, matchingMessages("PASSAGE_MESSAGE"))
+        service.deletePassageSender("test-a")
+        val removedRevision = service.catalogVersion()
+        assertTrue(removedRevision > enabledRevision)
+        assertFalse(service.passageSenders().any { it.senderUsername == "test-a" })
+        assertEquals(3, matchingMessages("GENERAL_MESSAGE"))
+        service.deletePassageSender("test-a")
+        assertEquals(removedRevision, service.catalogVersion())
+    }
+
+    @Test
     fun `jOOQ 迁移后的消息入库、重复同步、目录和搜索保持语义`() {
         val sourceKey = "44367002464@chatroom"
         val sentAt = Instant.parse("2026-08-15T02:00:00Z")

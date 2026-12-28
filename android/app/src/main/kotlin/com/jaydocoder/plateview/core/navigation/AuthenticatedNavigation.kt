@@ -31,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.runtime.getValue
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -102,7 +101,6 @@ fun AuthenticatedNavigation(
     val topLevelDestinations = buildList {
         add(SearchDestination)
         if (scheduleEnabled) add(ScheduleDestination)
-        add(StatisticsDestination)
         add(ProfileDestination)
     }
     val showBottomNavigation = topLevelDestinations.any { destination?.hasRoute(it::class) == true }
@@ -111,7 +109,6 @@ fun AuthenticatedNavigation(
         shouldUseLiquidBackdrop(LocalContext.current, LocalView.current.isHardwareAccelerated)
     val dockBackdrop = if (overlapDock) rememberLayerBackdrop() else null
     val shouldReturnToHome = destination?.hasRoute<ScheduleDestination>() == true ||
-        destination?.hasRoute<StatisticsDestination>() == true ||
         destination?.hasRoute<ProfileDestination>() == true
     BackHandler(enabled = shouldReturnToHome) {
         navigateToHome()
@@ -129,7 +126,7 @@ fun AuthenticatedNavigation(
                 ) {
                     BottomNavigationItem("首页", Icons.Outlined.Home, destination?.hasRoute<SearchDestination>() == true, navigateToHome)
                     if (scheduleEnabled) BottomNavigationItem("排班", Icons.Outlined.CalendarMonth, destination?.hasRoute<ScheduleDestination>() == true) { navController.navigate(ScheduleDestination) { launchSingleTop = true } }
-                    BottomNavigationItem("统计", Icons.Outlined.QueryStats, destination?.hasRoute<StatisticsDestination>() == true) { navController.navigate(StatisticsDestination) { launchSingleTop = true } }
+                    DockAppShortcuts()
                     BottomNavigationItem("我的", Icons.Outlined.Person, destination?.hasRoute<ProfileDestination>() == true) { navController.navigate(ProfileDestination) { launchSingleTop = true } }
                 }
             }
@@ -153,11 +150,14 @@ fun AuthenticatedNavigation(
                 )
             }
             if (scheduleEnabled) composable<ScheduleDestination> { ScheduleScreen() }
-            composable<StatisticsDestination> { StatisticsRoute(onNavigateToVehicle = navigateToVehicle) }
+            composable<StatisticsDestination> {
+                StatisticsRoute(onNavigateToVehicle = navigateToVehicle, onNavigateUp = navController::navigateUp)
+            }
             composable<ProfileDestination> {
                 ProfileRoute(
                     onNavigateUp = navigateToHome,
                     onOpenAdmin = navigateToAdmin,
+                    onOpenStatistics = { navController.navigate(StatisticsDestination) { launchSingleTop = true } },
                     onCheckForUpdate = onCheckForUpdate,
                     onLogout = onLogout,
                 )
@@ -175,6 +175,7 @@ fun AuthenticatedNavigation(
                 composable<AdminWorkspaceDestination> {
                     AdminWorkspaceRoute(
                         onNavigateUp = navController::navigateUp,
+                        onNavigateHome = navigateToHome,
                         onOpenUpdate = onOpenUpdate,
                         onOpenSchedulePlanner = if (isPrimaryAdministrator) {
                             { navController.navigate(SchedulePlannerDestination) }
@@ -197,7 +198,7 @@ private fun androidx.compose.foundation.layout.RowScope.BottomNavigationItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
-) = GlassNavigationItem(label, icon, selected, onClick)
+) = GlassNavigationItem(label, icon, selected, onClick = onClick)
 
 @Composable
 internal fun PlateViewNavHost(
@@ -225,7 +226,7 @@ private const val ScreenFadeMillis = 150
 private val ScreenEaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
 private fun NavDestination.isBottomTab(): Boolean = hasRoute<SearchDestination>() ||
-    hasRoute<ScheduleDestination>() || hasRoute<StatisticsDestination>() || hasRoute<ProfileDestination>()
+    hasRoute<ScheduleDestination>() || hasRoute<ProfileDestination>()
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.detailEnter(direction: Int, returning: Boolean) =
     slideInHorizontally(tween(com.jaydocoder.plateview.PlateViewAnimations.shortDuration, easing = ScreenEaseOut)) { width ->

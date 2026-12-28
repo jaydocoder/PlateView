@@ -3,6 +3,28 @@ package com.jaydocoder.plateview.data.workorder
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+internal val WORK_ORDER_CACHE_MIGRATION_12_13 = object : Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // 旧版运行时创建的索引不属于 Room 表结构，校验后由搜索初始化按需重建。
+        db.execSQL("DROP INDEX IF EXISTS work_order_cache_row_window")
+        db.execSQL("DROP INDEX IF EXISTS wechat_message_cache_row_window")
+        db.execSQL("DROP INDEX IF EXISTS work_order_latest_generation_group")
+        db.execSQL("ALTER TABLE work_order_cache ADD COLUMN passageSenderAlias TEXT")
+        db.execSQL("ALTER TABLE wechat_message_cache ADD COLUMN passageSenderAlias TEXT")
+        // 历史摘要无法从昵称推断身份，显式重新获取服务端名单匹配结果。
+        db.execSQL("UPDATE work_order_catalog_state SET orderNeedsRebuild = orderNeedsRebuild OR catalogVersion > 0, messageNeedsRebuild = messageNeedsRebuild OR messageCatalogVersion > 0")
+    }
+}
+
+internal val WORK_ORDER_CACHE_MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE work_order_catalog_state ADD COLUMN orderNeedsRebuild INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE work_order_catalog_state ADD COLUMN messageNeedsRebuild INTEGER NOT NULL DEFAULT 0")
+        // 旧版本未记录修订号的来源，保留旧代可读，首次核验时按目录重新建立可信快照。
+        db.execSQL("UPDATE work_order_catalog_state SET orderNeedsRebuild = catalogVersion > 0, messageNeedsRebuild = messageCatalogVersion > 0")
+    }
+}
+
 internal val WORK_ORDER_CACHE_MIGRATION_10_11 = object : Migration(10, 11) {
     override fun migrate(db: SupportSQLiteDatabase) {
         for (field in listOf("orderGeneration", "messageGeneration")) {

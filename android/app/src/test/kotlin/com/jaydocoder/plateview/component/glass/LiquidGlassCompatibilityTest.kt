@@ -13,15 +13,15 @@ class LiquidGlassCompatibilityTest {
     }
 
     @Test
-    fun 非Android15设备关闭实时背景采样() {
+    fun 未验证系统和设备关闭实时背景采样() {
         assertFalse(supportsLiquidBackdrop(31, manufacturer = "realme", brand = "realme"))
         assertFalse(supportsLiquidBackdrop(34, manufacturer = "HONOR", brand = "HONOR"))
         assertFalse(supportsLiquidBackdrop(36, manufacturer = "HUAWEI", brand = "HUAWEI"))
     }
 
     @Test
-    fun Android15安全设备启用实时玻璃而高风险厂商降级() {
-        org.junit.Assert.assertTrue(supportsLiquidBackdrop(35, manufacturer = "Google", brand = "google"))
+    fun Android15未验证设备统一降级() {
+        assertFalse(supportsLiquidBackdrop(35, manufacturer = "Google", brand = "google"))
         assertFalse(supportsLiquidBackdrop(35, manufacturer = "HONOR", brand = "HONOR"))
         assertFalse(supportsLiquidBackdrop(35, manufacturer = "HUAWEI", brand = "HUAWEI"))
         assertFalse(supportsLiquidBackdrop(35, manufacturer = "realme", brand = "realme"))
@@ -30,10 +30,9 @@ class LiquidGlassCompatibilityTest {
 
     @Test
     fun 低内存软件渲染和省电时不采样背景() {
-        assertFalse(supportsLiquidBackdrop(35, "Google", "google", lowRam = true))
-        assertFalse(supportsLiquidBackdrop(35, "Google", "google", hardwareAccelerated = false))
-        assertFalse(supportsLiquidBackdrop(35, "Google", "google", powerSave = true))
-        assertFalse(supportsLiquidBackdrop(36, "Google", "google"))
+        assertFalse(supportsLiquidBackdrop(36, "OPPO", "OPPO", lowRam = true, model = "PKM110", device = "OP5DD7L1"))
+        assertFalse(supportsLiquidBackdrop(36, "OPPO", "OPPO", hardwareAccelerated = false, model = "PKM110", device = "OP5DD7L1"))
+        assertFalse(supportsLiquidBackdrop(36, "OPPO", "OPPO", powerSave = true, model = "PKM110", device = "OP5DD7L1"))
     }
 
     @Test
@@ -41,7 +40,8 @@ class LiquidGlassCompatibilityTest {
         assertTrue(supportsLiquidBackdrop(36, "OPPO", "OPPO", model = "PKM110", device = "OP5DD7L1"))
         assertFalse(supportsLiquidBackdrop(36, "OPPO", "OPPO", model = "PKM110", device = "other"))
         assertFalse(supportsLiquidBackdrop(35, "OPPO", "OPPO", model = "PKM110", device = "OP5DD7L1"))
-        assertFalse(supportsLiquidBackdrop(36, "OPPO", "OPPO", powerSave = true, model = "PKM110", device = "OP5DD7L1"))
+        assertFalse(supportsLiquidBackdrop(37, "OPPO", "OPPO", model = "PKM110", device = "OP5DD7L1"))
+        assertFalse(supportsLiquidBackdrop(36, "OPPO", "OPPO", model = "other", device = "OP5DD7L1"))
     }
 
     @Test

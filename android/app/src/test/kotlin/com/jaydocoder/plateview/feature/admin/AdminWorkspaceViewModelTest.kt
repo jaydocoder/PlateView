@@ -766,6 +766,8 @@ private class FakeAdminRepository(
         val correctedPage = if (totalPages == 0) 1 else page.coerceIn(1, totalPages)
         return wechatCacheStatus.copy(page = correctedPage, pageSize = pageSize, totalPages = totalPages)
     }
+    override suspend fun passageCandidates(accessToken: String, sourceKey: String, query: String, offset: Int) = com.jaydocoder.plateview.domain.admin.PassageCandidatePage(emptyList(), false)
+    override suspend fun removePassageSender(accessToken: String, username: String) = Unit
     override suspend fun getWechatPassageSenders(accessToken: String) = emptyList<com.jaydocoder.plateview.domain.admin.WechatPassageSender>()
     override suspend fun saveWechatPassageSender(accessToken: String, sender: com.jaydocoder.plateview.domain.admin.WechatPassageSender) = Unit
     override suspend fun correctWechatWorkOrder(accessToken: String, recordId: Long, command: WorkOrderCorrectionCommand) = Unit

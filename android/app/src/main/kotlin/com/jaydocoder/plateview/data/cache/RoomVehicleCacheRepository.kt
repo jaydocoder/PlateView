@@ -63,6 +63,10 @@ class RoomVehicleCacheRepository @Inject constructor(
                 )
                 fullSyncRequired = page.fullSyncRequired
                 if (fullSyncRequired) break
+                check(page.catalogVersion == remoteVersion) { "车辆增量目录版本发生变化" }
+                check(page.nextRevision in afterRevision..remoteVersion &&
+                    (!page.hasMore || page.nextRevision > afterRevision || page.nextId > afterId)
+                ) { "车辆增量目录游标未前进" }
                 page.changes.forEach { change ->
                     if (change.operation == "UPSERT" && change.vehicle != null) {
                         upserts += change.vehicle.toEntity(userId, current.activeGeneration, gson)
@@ -98,6 +102,7 @@ class RoomVehicleCacheRepository @Inject constructor(
             val page = vehicleRepository.getFullCatalog(accessToken, remoteVersion, PAGE_SIZE, offset)
             check(page.catalogVersion == remoteVersion) { "车辆目录版本在同步期间发生变化" }
             total = page.total
+            check(page.vehicles.isNotEmpty() || offset == total) { "完整车辆目录分页提前结束" }
             dao.insertSnapshots(page.vehicles.map { it.toEntity(userId, generation, gson) })
             offset += page.vehicles.size
         } while (offset < total && offset > 0)

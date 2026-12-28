@@ -78,12 +78,12 @@ class WorkOrderSearchIndex @Inject constructor(private val database: WorkOrderCa
         val cursor = if (useFts) {
             val range = if (hasOtherGeneration(db, userId, "wechat_message_cache", messageGen)) "AND f.rowid BETWEEN $messageBounds" else ""
             db.query(SimpleSQLiteQuery(
-                "SELECT c.messageId, c.businessType, c.rawContent, c.matchedSnippet, c.sentAt, c.sourceKey, c.sourceName, c.senderUsername, c.senderDisplay, c.senderGroupNickname, c.displayName, c.plateNumbers FROM wechat_message_search_fts f CROSS JOIN wechat_message_cache c ON c.rowid = f.rowid WHERE c.userId = ? AND c.generation = $messageGen AND wechat_message_search_fts MATCH ? $range ORDER BY c.sentAt DESC, c.messageId DESC LIMIT ?",
+                "SELECT c.messageId, c.businessType, c.rawContent, c.matchedSnippet, c.sentAt, c.sourceKey, c.sourceName, c.senderUsername, c.senderDisplay, c.senderGroupNickname, c.displayName, c.plateNumbers, c.passageSenderAlias FROM wechat_message_search_fts f CROSS JOIN wechat_message_cache c ON c.rowid = f.rowid WHERE c.userId = ? AND c.generation = $messageGen AND wechat_message_search_fts MATCH ? $range ORDER BY c.sentAt DESC, c.messageId DESC LIMIT ?",
                 arrayOf<Any>(userId, ftsExpression(normalized), limit),
             ))
         } else {
             db.query(SimpleSQLiteQuery(
-                "SELECT messageId, businessType, rawContent, matchedSnippet, sentAt, sourceKey, sourceName, senderUsername, senderDisplay, senderGroupNickname, displayName, plateNumbers FROM wechat_message_cache WHERE userId = ? AND generation = $messageGen AND searchableText LIKE '%' || ? || '%' ORDER BY sentAt DESC, messageId DESC LIMIT ?",
+                "SELECT messageId, businessType, rawContent, matchedSnippet, sentAt, sourceKey, sourceName, senderUsername, senderDisplay, senderGroupNickname, displayName, plateNumbers, passageSenderAlias FROM wechat_message_cache WHERE userId = ? AND generation = $messageGen AND searchableText LIKE '%' || ? || '%' ORDER BY sentAt DESC, messageId DESC LIMIT ?",
                 arrayOf<Any>(userId, normalized, limit),
             ))
         }
@@ -108,6 +108,7 @@ class WorkOrderSearchIndex @Inject constructor(private val database: WorkOrderCa
                    SELECT rowid FROM work_order_cache WHERE userId = ?1 AND orderNumber = ?
                    UNION SELECT rowid FROM work_order_search_fts WHERE work_order_search_fts MATCH ? $range
                ) SELECT c.recordId, c.orderNumber, c.rawPlate, c.normalizedPlate, c.status, c.rawValidTime, c.location, c.remarks, c.rawContent, c.sentAt, c.sourceKey, c.sourceName, c.senderUsername, c.senderDisplay, c.senderGroupNickname, c.displayName, c.catalogRevision, c.orderYear
+                   , c.passageSenderAlias
                FROM hits CROSS JOIN work_order_cache c ON c.rowid = hits.id
                WHERE c.userId = ?1 AND c.generation = $orderGen AND c.isLatest = 1
                ORDER BY $workOrderRank, c.orderYear DESC, c.sentAt DESC, c.recordId DESC LIMIT ?""".trimIndent(),
@@ -117,7 +118,7 @@ class WorkOrderSearchIndex @Inject constructor(private val database: WorkOrderCa
 
     private fun queryWorkOrdersFields(db: SupportSQLiteDatabase, userId: Long, keyword: String, limit: Int): Cursor =
         db.query(SimpleSQLiteQuery(
-            "SELECT recordId, orderNumber, rawPlate, normalizedPlate, status, rawValidTime, location, remarks, rawContent, sentAt, sourceKey, sourceName, senderUsername, senderDisplay, senderGroupNickname, displayName, catalogRevision, orderYear FROM work_order_cache WHERE userId = ? AND generation = $orderGen AND isLatest = 1 AND (normalizedPlate = ? OR normalizedPlate LIKE ? || '%' OR orderNumber = ? OR orderNumber LIKE ? || '%' OR searchableText LIKE '%' || ? || '%') ORDER BY $workOrderRank, orderYear DESC, sentAt DESC, recordId DESC LIMIT ?",
+            "SELECT recordId, orderNumber, rawPlate, normalizedPlate, status, rawValidTime, location, remarks, rawContent, sentAt, sourceKey, sourceName, senderUsername, senderDisplay, senderGroupNickname, displayName, catalogRevision, orderYear, passageSenderAlias FROM work_order_cache WHERE userId = ? AND generation = $orderGen AND isLatest = 1 AND (normalizedPlate = ? OR normalizedPlate LIKE ? || '%' OR orderNumber = ? OR orderNumber LIKE ? || '%' OR searchableText LIKE '%' || ? || '%') ORDER BY $workOrderRank, orderYear DESC, sentAt DESC, recordId DESC LIMIT ?",
             arrayOf<Any>(userId, keyword, keyword, keyword, keyword, keyword, keyword, keyword, keyword, keyword, limit),
         ))
 
@@ -129,6 +130,7 @@ class WorkOrderSearchIndex @Inject constructor(private val database: WorkOrderCa
         sentAt = c.getString(9), sourceKey = c.getString(10), sourceName = c.getString(11),
         senderUsername = c.string(12), senderDisplay = c.string(13), senderGroupNickname = c.string(14),
         people = emptyList(), images = emptyList(), vehicles = emptyList(), orderYear = c.getInt(17), displayName = c.string(15),
+        passageSenderAlias = c.string(18),
     )
 
     private fun messageFromCursor(c: Cursor) = WechatMessage(
@@ -136,6 +138,7 @@ class WorkOrderSearchIndex @Inject constructor(private val database: WorkOrderCa
         sentAt = c.getString(4), sourceKey = c.getString(5), sourceName = c.getString(6), senderUsername = c.string(7),
         senderDisplay = c.string(8), senderGroupNickname = c.string(9), displayName = c.getString(10),
         plateNumbers = c.getString(11).split('|').filter(String::isNotBlank), attachments = emptyList(),
+        passageSenderAlias = c.string(12),
     )
 
     private fun createFtsTables(db: SupportSQLiteDatabase, tokenizer: String) {

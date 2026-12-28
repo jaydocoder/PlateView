@@ -47,39 +47,40 @@ internal class CatalogStateService(
 ) {
     private val snapshot = AtomicReference<CatalogRevisionSnapshot?>()
 
+    private val authorization = com.jaydocoder.plateview.server.auth.AuthorizationRepository(dataSource)
+
     fun state(userId: Long): CatalogStateResponse {
         val revisions = currentSnapshot()
-        val permissions = com.jaydocoder.plateview.server.auth.AuthorizationService(dataSource).effectivePermissions(userId)
-        return dataSource.connection.use { connection ->
-            val row = JooqConfiguration.dsl(connection)
-                .select(
-                    DSL.field("p.revision", Long::class.java),
-                    DSL.field("p.vehicle_result_limit", Int::class.java),
-                    DSL.field("p.work_order_result_limit", Int::class.java),
-                    DSL.field("p.wechat_message_result_limit", Int::class.java),
-                )
-                .from(CLIENT_RUNTIME_POLICY.`as`("p"))
-                .where(DSL.field("p.id").eq(1))
-                .fetchOne()
-            val policy = row?.let {
-                it.value1()!! to intArrayOf(it.value2() ?: 0, it.value3() ?: 0, it.value4() ?: 0)
-            } ?: error("客户端策略尚未初始化")
-            val visibility = CatalogVisibility.fromPermissions(
-                permissions = permissions,
-                policyRevision = policy.first,
-                vehicleAllowedByPolicy = policy.second[0] > 0,
-                workOrderAllowedByPolicy = policy.second[1] > 0,
-                messageAllowedByPolicy = policy.second[2] > 0,
-            )
-            revisions.visibleTo(visibility)
-        }
+        return JooqConfiguration.repeatableRead(dataSource) { connection -> state(connection, userId, revisions) }
     }
 
+    fun state(connection: java.sql.Connection, userId: Long, revisions: CatalogRevisionSnapshot): CatalogStateResponse {
+        val permissions = authorization.effectivePermissions(connection, userId)
+        val row = JooqConfiguration.dsl(connection)
+            .select(
+                DSL.field("revision", Long::class.java),
+                DSL.field("vehicle_result_limit", Int::class.java),
+                DSL.field("work_order_result_limit", Int::class.java),
+                DSL.field("wechat_message_result_limit", Int::class.java),
+            )
+            .from(CLIENT_RUNTIME_POLICY)
+            .where(DSL.field("id").eq(1))
+            .fetchOne() ?: error("客户端策略尚未初始化")
+        return revisions.visibleTo(CatalogVisibility.fromPermissions(
+            permissions = permissions,
+            policyRevision = row.value1()!!,
+            vehicleAllowedByPolicy = (row.value2() ?: 0) > 0,
+            workOrderAllowedByPolicy = (row.value3() ?: 0) > 0,
+            messageAllowedByPolicy = (row.value4() ?: 0) > 0,
+        ))
+    }
+
+    @Synchronized
     fun invalidate() {
         snapshot.set(null)
     }
 
-    private fun currentSnapshot(): CatalogRevisionSnapshot {
+    internal fun currentSnapshot(): CatalogRevisionSnapshot {
         val now = clockMillis()
         snapshot.get()?.takeIf { now - it.loadedAtMillis < cacheLifetimeMillis }?.let { return it }
         return synchronized(this) {

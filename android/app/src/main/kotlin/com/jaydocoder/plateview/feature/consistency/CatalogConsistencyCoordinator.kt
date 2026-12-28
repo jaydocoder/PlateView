@@ -16,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
@@ -137,7 +138,7 @@ class CatalogConsistencyCoordinator @Inject constructor(
     private val runtimePolicyProvider: ClientRuntimePolicyProvider,
 ) : CatalogConsistencyStateProvider {
     private val kindLocks = CatalogKind.entries.associateWith { Mutex() }
-    private val latestStates = ConcurrentHashMap<Long, Pair<AuthSession, ClientCatalogState>>()
+    private val latestStates = ConcurrentHashMap<Long, Triple<AuthSession, ClientCatalogState, Boolean>>()
     private val accountJobs = ConcurrentHashMap<Long, Job>()
     private val networkSlots = Semaphore(2)
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -145,26 +146,31 @@ class CatalogConsistencyCoordinator @Inject constructor(
     private val _freshness = MutableStateFlow(CatalogKind.entries.associateWith(::CatalogFreshness))
     override val freshness: StateFlow<Map<CatalogKind, CatalogFreshness>> = _freshness.asStateFlow()
 
-    suspend fun accept(session: AuthSession, remote: ClientCatalogState) {
+    suspend fun accept(session: AuthSession, remote: ClientCatalogState, fast: Boolean = false) {
         activateAccount(session.userId)
-        latestStates[session.userId] = session to remote
+        val id = session.userId
         synchronized(accountJobs) {
-            if (accountJobs[session.userId]?.isActive == true) return
-            accountJobs[session.userId] = applicationScope.launch {
+            latestStates[id] = Triple(session, remote, fast || latestStates[id]?.third == true)
+            if (accountJobs[id]?.isActive == true) return
+            accountJobs[id] = applicationScope.launch {
                 try {
                     while (true) {
-                        val latest = latestStates.remove(session.userId) ?: break
-                        process(latest.first, latest.second)
+                        val target = synchronized(accountJobs) {
+                            latestStates.remove(id).also { if (it == null) accountJobs.remove(id) }
+                        } ?: break
+                        process(target.first, target.second, target.third)
                     }
-                } finally {
-                    accountJobs.remove(session.userId)
-                    if (latestStates.containsKey(session.userId)) accept(session, latestStates.getValue(session.userId).second)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    synchronized(accountJobs) { accountJobs.remove(id) }
+                    if (isActiveAccount(id)) markUnavailable(catalogSyncFailureCode(error))
                 }
             }
         }
     }
 
-    private suspend fun process(session: AuthSession, remote: ClientCatalogState) = coroutineScope {
+    private suspend fun process(session: AuthSession, remote: ClientCatalogState, fast: Boolean) = coroutineScope {
         if (!isActiveAccount(session.userId)) return@coroutineScope
         var local = load(session.userId)
         val previousPolicyRevision = loadPolicyRevision(session.userId)
@@ -186,22 +192,20 @@ class CatalogConsistencyCoordinator @Inject constructor(
             messageRevision = remote.wechatMessageRevision,
             attachmentRevision = remote.attachmentManifestRevision,
         )
-        if (isActiveAccount(session.userId)) _freshness.value = targets.mapValues { (kind, revision) ->
-            local[kind].orEmpty(kind).copy(observedServerRevision = revision, status = CatalogSyncStatus.CHECKING)
-        }
-        listOf(
-            async { reconcile(session, CatalogKind.VEHICLE, targets.getValue(CatalogKind.VEHICLE), local[CatalogKind.VEHICLE].orEmpty(CatalogKind.VEHICLE)) },
-            async {
-                reconcileWorkOrderCatalogs(
-                    session = session,
-                    workOrderRevision = targets.getValue(CatalogKind.WORK_ORDER),
-                    messageRevision = targets.getValue(CatalogKind.WECHAT_MESSAGE),
-                    workOrderInitial = local[CatalogKind.WORK_ORDER].orEmpty(CatalogKind.WORK_ORDER),
-                    messageInitial = local[CatalogKind.WECHAT_MESSAGE].orEmpty(CatalogKind.WECHAT_MESSAGE),
-                )
-            },
-            async { reconcile(session, CatalogKind.ATTACHMENT, targets.getValue(CatalogKind.ATTACHMENT), local[CatalogKind.ATTACHMENT].orEmpty(CatalogKind.ATTACHMENT)) },
-        ).awaitAll()
+        if (!isActiveAccount(session.userId)) return@coroutineScope
+        _freshness.update { current -> targets.mapValues { (kind, revision) ->
+            val old = current[kind] ?: local[kind].orEmpty(kind)
+            if (old.appliedRevision == revision || (revision < 0 && old.status == CatalogSyncStatus.PERMISSION_REVOKED)) old
+            else old.copy(observedServerRevision = revision, status = CatalogSyncStatus.OUTDATED)
+        } }
+        suspend fun text(kind: CatalogKind) = reconcile(session, kind, targets.getValue(kind), local[kind].orEmpty(kind), fast)
+        val attachment = targets.getValue(CatalogKind.ATTACHMENT)
+        if (attachment < 0) reconcile(session, CatalogKind.ATTACHMENT, attachment, local[CatalogKind.ATTACHMENT].orEmpty(CatalogKind.ATTACHMENT))
+        val vehicle = async { text(CatalogKind.VEHICLE) }
+        text(CatalogKind.WORK_ORDER)
+        text(CatalogKind.WECHAT_MESSAGE)
+        vehicle.await()
+        // 附件由独立 WorkManager 任务维护，不阻塞文字目录追赶。
     }
 
     suspend fun markUnavailable(errorCode: String) {
@@ -224,9 +228,11 @@ class CatalogConsistencyCoordinator @Inject constructor(
         kind: CatalogKind,
         remoteRevision: Long,
         initial: CatalogFreshness,
+        fast: Boolean = false,
     ) = kindLocks.getValue(kind).withLock {
         when (catalogReconcileAction(initial.appliedRevision, remoteRevision)) {
             CatalogReconcileAction.REVOKE -> {
+                if (initial.status == CatalogSyncStatus.PERMISSION_REVOKED) return@withLock
                 revoke(session.userId, kind)
                 persist(session.userId, initial.revoked(remoteRevision))
                 return@withLock
@@ -242,7 +248,12 @@ class CatalogConsistencyCoordinator @Inject constructor(
             CatalogReconcileAction.CONFIRM, CatalogReconcileAction.SYNCHRONIZE -> Unit
         }
         val now = System.currentTimeMillis()
-        if (catalogReconcileAction(initial.appliedRevision, remoteRevision) == CatalogReconcileAction.CONFIRM) {
+        val repair = when (kind) {
+            CatalogKind.WORK_ORDER -> workOrderRepository.needsCatalogRepair(session.userId, true, false)
+            CatalogKind.WECHAT_MESSAGE -> workOrderRepository.needsCatalogRepair(session.userId, false, true)
+            else -> false
+        }
+        if (!repair && initial.appliedRevision == remoteRevision) {
             persist(session.userId, initial.copy(
                 observedServerRevision = remoteRevision,
                 lastConfirmedAtEpochMillis = now,
@@ -251,7 +262,7 @@ class CatalogConsistencyCoordinator @Inject constructor(
             ))
             return@withLock
         }
-        if (shouldDeferCatalogSync(initial.lastSuccessfulSyncAtEpochMillis, now)) {
+        if (!fast && !repair && shouldDeferCatalogSync(initial.lastSuccessfulSyncAtEpochMillis, now)) {
             persist(session.userId, initial.copy(
                 observedServerRevision = remoteRevision,
                 status = CatalogSyncStatus.OUTDATED,
@@ -289,78 +300,6 @@ class CatalogConsistencyCoordinator @Inject constructor(
         }
     }
 
-    private suspend fun reconcileWorkOrderCatalogs(
-        session: AuthSession,
-        workOrderRevision: Long,
-        messageRevision: Long,
-        workOrderInitial: CatalogFreshness,
-        messageInitial: CatalogFreshness,
-    ) {
-        val workOrderRevoked = workOrderRevision < 0
-        val messageRevoked = messageRevision < 0
-        if (workOrderRevoked) revoke(session.userId, CatalogKind.WORK_ORDER)
-        if (messageRevoked) revoke(session.userId, CatalogKind.WECHAT_MESSAGE)
-        if (workOrderRevoked && messageRevoked) {
-            persist(session.userId, workOrderInitial.revoked(workOrderRevision))
-            persist(session.userId, messageInitial.revoked(messageRevision))
-            return
-        }
-        val needsWorkOrderSync = !workOrderRevoked && workOrderInitial.appliedRevision != workOrderRevision
-        val needsMessageSync = !messageRevoked && messageInitial.appliedRevision != messageRevision
-        if (!needsWorkOrderSync && !needsMessageSync) {
-            val now = System.currentTimeMillis()
-            if (!workOrderRevoked) persist(session.userId, workOrderInitial.copy(observedServerRevision = workOrderRevision, lastConfirmedAtEpochMillis = now, status = CatalogSyncStatus.CONFIRMED, lastErrorCode = null))
-            if (!messageRevoked) persist(session.userId, messageInitial.copy(observedServerRevision = messageRevision, lastConfirmedAtEpochMillis = now, status = CatalogSyncStatus.CONFIRMED, lastErrorCode = null))
-            return
-        }
-        if ((!workOrderRevoked && workOrderInitial.appliedRevision > workOrderRevision) ||
-            (!messageRevoked && messageInitial.appliedRevision > messageRevision)
-        ) {
-            if (!workOrderRevoked) persist(session.userId, workOrderInitial.copy(observedServerRevision = workOrderRevision, status = CatalogSyncStatus.FAILED, lastErrorCode = "SERVER_REVISION_ROLLBACK"))
-            if (!messageRevoked) persist(session.userId, messageInitial.copy(observedServerRevision = messageRevision, status = CatalogSyncStatus.FAILED, lastErrorCode = "SERVER_REVISION_ROLLBACK"))
-            return
-        }
-        val latestSuccessfulSync = maxOf(
-            workOrderInitial.lastSuccessfulSyncAtEpochMillis,
-            messageInitial.lastSuccessfulSyncAtEpochMillis,
-        )
-        if (shouldDeferCatalogSync(latestSuccessfulSync, System.currentTimeMillis())) {
-            if (!workOrderRevoked) persist(session.userId, workOrderInitial.copy(observedServerRevision = workOrderRevision, status = CatalogSyncStatus.OUTDATED, lastErrorCode = null))
-            if (!messageRevoked) persist(session.userId, messageInitial.copy(observedServerRevision = messageRevision, status = CatalogSyncStatus.OUTDATED, lastErrorCode = null))
-            return
-        }
-        val pairLock = kindLocks.getValue(CatalogKind.WORK_ORDER)
-        pairLock.withLock {
-            if (!workOrderRevoked) persist(session.userId, workOrderInitial.copy(observedServerRevision = workOrderRevision, status = CatalogSyncStatus.SYNCING))
-            if (!messageRevoked) persist(session.userId, messageInitial.copy(observedServerRevision = messageRevision, status = CatalogSyncStatus.SYNCING))
-            try {
-                val result = networkSlots.withPermit {
-                    workOrderRepository.synchronize(
-                        accessToken = session.accessToken,
-                        userId = session.userId,
-                        forceVersionCheck = true,
-                        targetWorkOrderRevision = workOrderRevision.takeUnless { workOrderRevoked },
-                        targetMessageRevision = messageRevision.takeUnless { messageRevoked },
-                    )
-                }
-                if ((!workOrderRevoked && result.workOrderRevision != workOrderRevision) ||
-                    (!messageRevoked && result.messageRevision != messageRevision)
-                ) {
-                    throw IllegalStateException("SYNC_TARGET_VERSION_MISMATCH")
-                }
-                val completedAt = System.currentTimeMillis()
-                if (!workOrderRevoked) persist(session.userId, workOrderInitial.copy(appliedRevision = result.workOrderRevision, observedServerRevision = workOrderRevision, lastConfirmedAtEpochMillis = completedAt, lastSuccessfulSyncAtEpochMillis = completedAt, status = CatalogSyncStatus.CONFIRMED, lastErrorCode = null))
-                if (!messageRevoked) persist(session.userId, messageInitial.copy(appliedRevision = result.messageRevision, observedServerRevision = messageRevision, lastConfirmedAtEpochMillis = completedAt, lastSuccessfulSyncAtEpochMillis = completedAt, status = CatalogSyncStatus.CONFIRMED, lastErrorCode = null))
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                val code = catalogSyncFailureCode(error)
-                if (!workOrderRevoked) persist(session.userId, workOrderInitial.copy(observedServerRevision = workOrderRevision, status = CatalogSyncStatus.FAILED, lastErrorCode = code))
-                if (!messageRevoked) persist(session.userId, messageInitial.copy(observedServerRevision = messageRevision, status = CatalogSyncStatus.FAILED, lastErrorCode = code))
-            }
-        }
-    }
-
     private suspend fun synchronize(session: AuthSession, kind: CatalogKind, targetRevision: Long): Long {
         check(isActiveAccount(session.userId)) { "账号已切换，取消旧账号目录同步" }
         return when (kind) {
@@ -370,7 +309,12 @@ class CatalogConsistencyCoordinator @Inject constructor(
                 forceVersionCheck = true,
                 targetRevision = targetRevision,
             ).appliedRevision
-            CatalogKind.WORK_ORDER, CatalogKind.WECHAT_MESSAGE -> error("微信目录必须通过合并同步入口处理")
+            CatalogKind.WORK_ORDER -> workOrderRepository.synchronize(
+                session.accessToken, session.userId, true, targetRevision, null,
+            ).workOrderRevision
+            CatalogKind.WECHAT_MESSAGE -> workOrderRepository.synchronize(
+                session.accessToken, session.userId, true, null, targetRevision,
+            ).messageRevision
             CatalogKind.ATTACHMENT -> workOrderRepository.synchronizeAttachmentManifest(
                 session.accessToken,
                 session.userId,
@@ -422,11 +366,12 @@ class CatalogConsistencyCoordinator @Inject constructor(
             value.lastErrorCode?.let { preferences[stringPreferencesKey("$prefix.error")] = it }
                 ?: preferences.remove(stringPreferencesKey("$prefix.error"))
         }
-        if (isActiveAccount(userId)) _freshness.value = _freshness.value + (value.kind to value)
+        if (isActiveAccount(userId)) _freshness.update { it + (value.kind to value) }
     }
 
     private suspend fun activateAccount(userId: Long) {
         val previous = activeUserId.getAndSet(userId)
+        if (previous == userId) return
         if (previous != NO_ACTIVE_USER && previous != userId) {
             latestStates.remove(previous)
             accountJobs.remove(previous)?.cancel()

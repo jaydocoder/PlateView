@@ -47,7 +47,11 @@ log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 die() { log "失败：$*"; exit 1; }
 compose() { docker compose --project-directory "$APP_DIR" --project-name plateview --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
 git_source() { git --git-dir="$SOURCE_DIR/.git" --work-tree="$SOURCE_DIR" "$@"; }
-write_caddy_upstream() { printf 'reverse_proxy %s:8080\n' "$1" > "$RUNTIME_DIR/Caddyfile"; }
+write_caddy_upstream() {
+    printf '%s\n' '@catalogEvents path /client/catalog-events /client/catalog-events/' \
+        "reverse_proxy @catalogEvents $1:8080 {" \
+        '    flush_interval 100ms' '}' "reverse_proxy $1:8080" > "$RUNTIME_DIR/Caddyfile"
+}
 restore_caddy_config() { cp "$RUNTIME_DIR/Caddyfile.previous" "$RUNTIME_DIR/Caddyfile"; }
 
 mkdir -p "$WORK_ORDER_IMAGE_DIR" 2>/dev/null \
@@ -225,7 +229,7 @@ needs_server_deploy() {
 needs_server_deploy "$active_commit" || exit 0
 
 if [[ ! -s "$RUNTIME_DIR/Caddyfile" ]]; then
-    printf 'reverse_proxy api:8080\n' > "$RUNTIME_DIR/Caddyfile"
+    write_caddy_upstream api
     printf 'api\n' > "$RUNTIME_DIR/active-upstream"
     printf 'plateview-api-1\n' > "$RUNTIME_DIR/active-container"
     printf 'legacy\n' > "$RUNTIME_DIR/active-slot"

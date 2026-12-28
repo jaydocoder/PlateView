@@ -36,7 +36,7 @@ object WorkOrderDataModule {
             .addMigrations(WORK_ORDER_CACHE_MIGRATION_6_7)
             .addMigrations(WORK_ORDER_CACHE_MIGRATION_7_8)
             .addMigrations(WORK_ORDER_CACHE_MIGRATION_8_9)
-            .addMigrations(WORK_ORDER_CACHE_MIGRATION_9_10, WORK_ORDER_CACHE_MIGRATION_10_11)
+            .addMigrations(WORK_ORDER_CACHE_MIGRATION_9_10, WORK_ORDER_CACHE_MIGRATION_10_11, WORK_ORDER_CACHE_MIGRATION_11_12, WORK_ORDER_CACHE_MIGRATION_12_13)
             .build()
 
     @Provides

@@ -391,6 +391,39 @@ class WorkOrderCacheDatabaseTest {
         checkBoth(emptyList())
     }
 
+    @Test fun 旧目录升级只标记已有版本并保留活动代() {
+        val name = "work-order-migration-11-12"
+        migrationHelper.createDatabase(name, 11).use { db ->
+            db.execSQL("INSERT INTO work_order_catalog_state VALUES(7,179113,0,1,4,2)")
+            db.execSQL("INSERT INTO work_order_catalog_state VALUES(8,0,179113,1,0,5)")
+        }
+        migrationHelper.runMigrationsAndValidate(name, 12, true, WORK_ORDER_CACHE_MIGRATION_11_12).use { db ->
+            db.query("SELECT orderNeedsRebuild,messageNeedsRebuild,orderGeneration,messageGeneration FROM work_order_catalog_state ORDER BY userId").use { c ->
+                c.moveToFirst(); assertEquals(listOf(1,0,4,2), (0..3).map(c::getInt))
+                c.moveToNext(); assertEquals(listOf(0,1,0,5), (0..3).map(c::getInt))
+            }
+        }
+    }
+
+    @Test fun 带运行时搜索索引的旧库可无损升级() {
+        val name = "work-order-runtime-indices-12-13"
+        migrationHelper.createDatabase(name, 12).use { db ->
+            db.execSQL("CREATE INDEX work_order_cache_row_window ON work_order_cache(userId, generation)")
+            db.execSQL("CREATE INDEX wechat_message_cache_row_window ON wechat_message_cache(userId, generation)")
+            db.execSQL("CREATE INDEX work_order_latest_generation_group ON work_order_cache(userId, generation, latestGroupKey, sentAt, recordId)")
+            db.execSQL("INSERT INTO work_order_catalog_state VALUES(7,10,20,1,4,5,0,0)")
+            db.execSQL("INSERT INTO work_order_cache(userId,recordId,status,sourceName,sentAt,searchableText,catalogRevision,cachedAt,lastValidatedAt,detailJson,orderYear,sourceKey,rawContent,isLatest,latestGroupKey,displaySummary,generation) VALUES(7,9,'ACTIVE','fixture','','fixture',10,0,0,'{}',2026,'fixture','',1,'fixture','',4)")
+        }
+        migrationHelper.runMigrationsAndValidate(name, 13, false, WORK_ORDER_CACHE_MIGRATION_12_13).use { db ->
+            db.query("SELECT recordId, generation, passageSenderAlias FROM work_order_cache").use { c ->
+                assertEquals(true, c.moveToFirst()); assertEquals(9L, c.getLong(0)); assertEquals(4L, c.getLong(1)); assertEquals(true, c.isNull(2))
+            }
+            db.query("SELECT catalogVersion, messageCatalogVersion, orderNeedsRebuild, messageNeedsRebuild FROM work_order_catalog_state WHERE userId=7").use { c ->
+                assertEquals(true, c.moveToFirst()); assertEquals(listOf(10,20,1,1), (0..3).map(c::getInt))
+            }
+        }
+    }
+
     private fun attachmentTask(userId: Long, attachmentId: Long, priority: Int, foreground: Boolean) =
         WechatAttachmentDownloadTaskEntity(
             userId = userId,

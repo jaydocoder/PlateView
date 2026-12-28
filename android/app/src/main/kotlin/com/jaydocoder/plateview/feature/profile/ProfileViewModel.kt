@@ -30,6 +30,7 @@ data class ProfileUiState(
     val roleLabel: String = "",
     val avatar: AvatarCacheEntry = AvatarCacheEntry(null, null, 0L),
     val error: String? = null,
+    val saving: Boolean = false,
 )
 
 @HiltViewModel
@@ -81,6 +82,8 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun updateProfile(username: String, currentPassword: String?, password: String?) = viewModelScope.launch {
+        if (_uiState.value.saving) return@launch
+        _uiState.value = _uiState.value.copy(saving = true, error = null)
         runCatching {
             val session = requireNotNull(authRepository.session.first())
             authRepository.updateProfile(session.accessToken, ProfileUpdateRequest(username = username, currentPassword = currentPassword, password = password))
@@ -91,6 +94,7 @@ class ProfileViewModel @Inject constructor(
             AppErrorTelemetry.report(appError)
             _uiState.value = _uiState.value.copy(error = appError.displayText())
         }
+        _uiState.value = _uiState.value.copy(saving = false)
     }
 
     private fun prepareAvatar(uri: Uri): Pair<File, String> {

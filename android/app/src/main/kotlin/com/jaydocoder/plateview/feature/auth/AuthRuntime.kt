@@ -144,7 +144,13 @@ class AuthRepository @Inject constructor(
         wechatSyncHealthRepository.apply(response.wechatSyncHealth)
     }
 
-    override suspend fun logout() {
+    override suspend fun logout() = catalogCheckMutex.withLock { clearCurrentSession() }
+
+    internal suspend fun logoutIfCurrent(expected: AuthSession) = catalogCheckMutex.withLock {
+        if (session.first()?.accessToken == expected.accessToken) clearCurrentSession()
+    }
+
+    private suspend fun clearCurrentSession() {
         val userId = session.first()?.userId
         userId?.let { catalogConsistencyCoordinator.deactivate(it) }
         userId?.let(catalogStates::remove)
@@ -168,20 +174,29 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    suspend fun checkCatalogState(session: AuthSession, force: Boolean = false) = catalogCheckMutex.withLock {
+    suspend fun checkCatalogState(session: AuthSession, force: Boolean = false, fast: Boolean = false) = catalogCheckMutex.withLock {
+        if (this.session.first()?.accessToken != session.accessToken) return@withLock
         val now = System.currentTimeMillis()
         val cached = catalogStates.get(session.userId)
         if (!force && !catalogStates.shouldProbe(session.userId, now)) return@withLock
         val remote = clientPolicyApi.catalogState("Bearer ${session.accessToken}")
+        if (this.session.first()?.accessToken != session.accessToken) return@withLock
         if (cached != null && cached.state.policyRevision != remote.policyRevision) {
             validateSessionLocked(session)
             return@withLock
         }
-        acceptCatalogState(session, remote, force = true)
+        acceptCatalogState(session, remote, force = true, fast = fast)
     }
 
     override suspend fun refreshCatalogState(force: Boolean) {
+        if (com.jaydocoder.plateview.BuildConfig.CATALOG_SYNC_MODE != "legacy") return
         session.first()?.let { checkCatalogState(it, force) }
+    }
+
+    internal suspend fun reportCatalogProbeFailure(expected: AuthSession) {
+        if (session.first()?.accessToken == expected.accessToken) {
+            catalogConsistencyCoordinator.markUnavailable("CATALOG_CHECK_FAILED")
+        }
     }
 
     suspend fun reportValidationFailure(errorCode: String) {
@@ -191,6 +206,7 @@ class AuthRepository @Inject constructor(
 
     private suspend fun validateSessionLocked(session: AuthSession) {
         val profile = api.profile("Bearer ${session.accessToken}")
+        if (this.session.first()?.accessToken != session.accessToken) return
         profile.runtimePolicy?.let { runtimeCoordinator.apply(session, it) }
         profile.catalogState?.let { acceptCatalogState(session, it) }
         wechatSyncHealthRepository.apply(profile.wechatSyncHealth)
@@ -200,12 +216,14 @@ class AuthRepository @Inject constructor(
         session: AuthSession,
         state: ClientCatalogState,
         force: Boolean = false,
+        fast: Boolean = false,
     ) {
         val now = System.currentTimeMillis()
         val cached = catalogStates.get(session.userId)
         val policyChanged = cached != null && cached.state.policyRevision != state.policyRevision
         if (!force && !policyChanged && !catalogStates.shouldProbe(session.userId, now)) return
-        catalogConsistencyCoordinator.accept(session, state)
+        if (this.session.first()?.accessToken != session.accessToken) return
+        catalogConsistencyCoordinator.accept(session, state, fast)
         catalogStates.remember(session.userId, state)
     }
 

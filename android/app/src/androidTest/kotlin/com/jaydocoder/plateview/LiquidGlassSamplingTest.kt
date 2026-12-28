@@ -20,6 +20,7 @@ import com.jaydocoder.plateview.component.glass.GlassMaterial
 import com.jaydocoder.plateview.component.glass.GlassSurface
 import com.jaydocoder.plateview.component.glass.shouldUseLiquidBackdrop
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -28,12 +29,26 @@ class LiquidGlassSamplingTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun 未验证设备使用不受背景变化影响的静态表面() {
+        assumeTrue(!liveBackdropEnabled())
+        val (red, blue) = sampleBackgroundChange()
+        assertEquals(red, blue)
+    }
+
     @Test
     fun 动态玻璃采样独立背景且不会回读前景() {
-        assumeTrue(compose.runOnIdle {
-            shouldUseLiquidBackdrop(compose.activity, compose.activity.window.decorView.isHardwareAccelerated)
-        })
+        assumeTrue(liveBackdropEnabled())
+        val (red, blue) = sampleBackgroundChange()
+        assertTrue("改变独立背景后，玻璃中心应随之改变：$red / $blue", red.red - blue.red > .08f && blue.blue - red.blue > .08f)
+    }
+
+    private fun liveBackdropEnabled() = compose.runOnIdle {
+        shouldUseLiquidBackdrop(compose.activity, compose.activity.window.decorView.isHardwareAccelerated)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun sampleBackgroundChange(): Pair<Color, Color> {
         val backdropColor = mutableStateOf(Color.Red)
         compose.setContent {
             PlateViewTheme(useDarkTheme = false) {
@@ -48,7 +63,6 @@ class LiquidGlassSamplingTest {
         }
         val red = pixel()
         compose.runOnIdle { backdropColor.value = Color.Blue }
-        val blue = pixel()
-        assertTrue("改变独立背景后，玻璃中心应随之改变：$red / $blue", red.red - blue.red > .08f && blue.blue - red.blue > .08f)
+        return red to pixel()
     }
 }

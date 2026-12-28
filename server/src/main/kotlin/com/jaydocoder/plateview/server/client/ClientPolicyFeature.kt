@@ -4,6 +4,7 @@ import com.jaydocoder.plateview.server.auth.AuthorizationService
 import com.jaydocoder.plateview.server.auth.PermissionCode
 import com.jaydocoder.plateview.server.infrastructure.database.DataSourceKey
 import com.jaydocoder.plateview.server.infrastructure.database.JooqConfiguration
+import com.jaydocoder.plateview.server.infrastructure.web.ApiErrorResponse
 import com.jaydocoder.plateview.server.infrastructure.web.OPENAPI_SPEC_ID
 import com.jaydocoder.plateview.server.jooq.tables.AuditLogs.AUDIT_LOGS
 import com.jaydocoder.plateview.server.jooq.tables.ClientInstanceState.CLIENT_INSTANCE_STATE
@@ -12,9 +13,11 @@ import com.jaydocoder.plateview.server.jooq.tables.Users.USERS
 import io.github.smiley4.ktorswaggerui.dsl.routing.get as documentedGet
 import io.github.smiley4.ktorswaggerui.dsl.routing.post as documentedPost
 import io.github.smiley4.ktorswaggerui.dsl.routing.put as documentedPut
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.call
+import io.ktor.server.application.log
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.principal
@@ -33,6 +36,7 @@ import java.security.MessageDigest
 import java.sql.Connection
 import java.time.Duration
 import javax.sql.DataSource
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -43,6 +47,15 @@ internal fun Application.configureClientPolicyFeature() {
     val dataSource = attributes.getOrNull(DataSourceKey) ?: return
     val service = ClientPolicyService(dataSource)
     val catalogStateService = catalogStateService(dataSource)
+    val config = environment.config
+    val catalogSignals = MutableStateFlow(0L)
+    val catalogEvents = CatalogEventStream(
+        this, dataSource, catalogStateService, catalogSignals, log,
+        enabled = config.propertyOrNull("catalog.sseEnabled")?.getString()?.toBooleanStrictOrNull() == true,
+        accountLimit = config.propertyOrNull("catalog.sseAccountLimit")?.getString()?.toIntOrNull()?.takeIf { it > 0 } ?: 5,
+        instanceLimit = config.propertyOrNull("catalog.sseInstanceLimit")?.getString()?.toIntOrNull()?.takeIf { it > 0 } ?: 200,
+    )
+    startCatalogListener(catalogStateService, catalogSignals)
     routing {
         authenticate("access-token") {
             documentedGet("/client/runtime-policy", {
@@ -65,6 +78,23 @@ internal fun Application.configureClientPolicyFeature() {
             }) {
                 val userId = call.principal<JWTPrincipal>()!!.payload.getClaim("userId").asLong()
                 call.respond(catalogStateService.state(userId))
+            }
+            documentedGet(CATALOG_EVENTS_PATH, {
+                specId = OPENAPI_SPEC_ID
+                summary = "订阅客户端目录变更提示"
+                description = "ready 和 catalog-changed 的数据均为固定空对象；每 15 秒发送保活注释。不重放事件；收到提示或重连时重新读取 /client/catalog-state，轮询不停止。"
+                tags = setOf("ClientPolicy")
+                response {
+                    code(HttpStatusCode.OK) {
+                        description = "目录提示流（无业务数据）"
+                        body<String> { mediaTypes(ContentType.Text.EventStream) }
+                    }
+                    code(HttpStatusCode.Unauthorized) { body<ApiErrorResponse>() }
+                    code(HttpStatusCode.TooManyRequests) { description = "连接数超限，遵守 Retry-After"; body<ApiErrorResponse>() }
+                    code(HttpStatusCode.ServiceUnavailable) { description = "流未启用或暂不可用，遵守 Retry-After"; body<ApiErrorResponse>() }
+                }
+            }) {
+                catalogEvents.serve(call, call.principal<JWTPrincipal>()!!)
             }
             documentedPost("/client/cache-reset/ack", {
                 specId = OPENAPI_SPEC_ID

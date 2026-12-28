@@ -28,10 +28,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.IconButton
@@ -95,6 +97,7 @@ private val CategoryPalette = listOf(
 @Composable
 fun StatisticsRoute(
     onNavigateToVehicle: (Long) -> Unit = {},
+    onNavigateUp: () -> Unit,
     viewModel: StatisticsViewModel = hiltViewModel(),
 ) {
     val state = viewModel.uiState.collectAsStateWithLifecycle().value
@@ -106,6 +109,7 @@ fun StatisticsRoute(
         onHistoryQueryChanged = viewModel::updateHistoryQuery,
         onLoadMoreHistory = viewModel::loadMoreHistory,
         onNavigateToVehicle = onNavigateToVehicle,
+        onNavigateUp = onNavigateUp,
     )
 }
 
@@ -118,6 +122,7 @@ internal fun StatisticsScreen(
     onHistoryQueryChanged: (String) -> Unit = {},
     onLoadMoreHistory: () -> Unit = {},
     onNavigateToVehicle: (Long) -> Unit = {},
+    onNavigateUp: (() -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     val hasMoreHistory = state.history.size < state.historyTotal
@@ -152,7 +157,14 @@ internal fun StatisticsScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.compactSpacing),
         ) {
-            Text("查询统计", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                onNavigateUp?.let { navigateUp ->
+                    IconButton(onClick = navigateUp) {
+                        androidx.compose.material3.Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回我的页面")
+                    }
+                }
+                Text("查询统计", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
             HistorySearchField(
                 query = state.historyQuery,
                 onQueryChanged = onHistoryQueryChanged,
@@ -394,6 +406,10 @@ private fun TimeRangeSelector(
                     selected = range == selected,
                     onClick = { onSelected(range) },
                     label = { Text(range.label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("statistics_time_range_${range.name}"),
                 )
             }
@@ -412,13 +428,14 @@ private fun TimeRangeSelector(
                     .height(36.dp)
                     .testTag("statistics_time_range_${range.name}"),
                 onClick = { onSelected(range) },
+                emphasizeSelection = true,
             ) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = range.label,
                         maxLines = 1,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                        color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
                         else MaterialTheme.colorScheme.onSurface,
                     )
                 }

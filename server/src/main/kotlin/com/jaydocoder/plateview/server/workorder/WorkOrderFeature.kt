@@ -44,6 +44,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal fun Application.configureWorkOrderFeature() {
     val dataSource = attributes.getOrNull(DataSourceKey) ?: return
@@ -781,6 +782,30 @@ internal fun Application.configureWorkOrderFeature() {
                     call.response.headers.append(HttpHeaders.ContentType, variant.contentType)
                     call.respondFile(file)
                 }
+                documentedGet("/passage-sender-candidates", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "按已采集群查询通行发送者候选账号"
+                    tags = setOf("WorkOrder")
+                    request {
+                        queryParameter<String>("sourceKey") { required = true; description = "已采集群标识" }
+                        queryParameter<String>("query") { description = "昵称或账号的子串，最多 255 个字符" }
+                        queryParameter<Int>("offset") { description = "跳过账号数，默认 0，范围 0 至 1000000" }
+                        queryParameter<Int>("limit") { description = "每页账号数，默认 50，范围 1 至 100" }
+                    }
+                    response {
+                        code(HttpStatusCode.OK) { body<WechatPassageSenderCandidates>() }
+                        code(HttpStatusCode.BadRequest) { description = "查询参数无效" }
+                        code(HttpStatusCode.Forbidden) { description = "无主管理员权限" }
+                    }
+                }) {
+                    call.requirePrimaryAdministrator(dataSource)
+                    val params = call.request.queryParameters
+                    fun pageInt(key: String, default: Int) = params[key]?.let {
+                        it.toIntOrNull() ?: throw IllegalArgumentException("分页参数无效")
+                    } ?: default
+                    call.respond(service.passageSenderCandidates(params["sourceKey"].orEmpty(), params["query"].orEmpty(),
+                        pageInt("offset", 0), pageInt("limit", 50)))
+                }
                 documentedGet("/passage-senders", {
                     specId = OPENAPI_SPEC_ID
                     summary = "读取通行发送者列表"
@@ -805,6 +830,22 @@ internal fun Application.configureWorkOrderFeature() {
                     val request = call.receive<WechatPassageSenderRequest>()
                     service.savePassageSender(WechatPassageSender(senderUsername, request.originalDisplayName, request.displayAlias, request.enabled))
                     call.auditWorkOrderAdmin(actorId, "WECHAT_PASSAGE_SENDER_UPDATE", "WECHAT_PASSAGE_SENDER", null)
+                    call.respond(HttpStatusCode.NoContent)
+                }
+                documentedDelete("/passage-senders/{senderUsername}", {
+                    specId = OPENAPI_SPEC_ID
+                    summary = "全局移除通行发送者配置，保留原始聊天"
+                    tags = setOf("WorkOrder")
+                    request { pathParameter<String>("senderUsername") { description = "发送者标识" } }
+                    response {
+                        code(HttpStatusCode.NoContent) { description = "配置已移除或不存在" }
+                        code(HttpStatusCode.Forbidden) { description = "无主管理员权限" }
+                    }
+                }) {
+                    val actorId = call.requirePrimaryAdministrator(dataSource)
+                    val account = call.parameters["senderUsername"].orEmpty()
+                    service.deletePassageSender(account)
+                    call.auditWorkOrderAdmin(actorId, "WECHAT_PASSAGE_SENDER_DELETE", "WECHAT_PASSAGE_SENDER", null, account.trim())
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
@@ -833,9 +874,11 @@ private suspend fun ApplicationCall.requirePrimaryAdministrator(dataSource: java
     return userId
 }
 
-private fun ApplicationCall.auditWorkOrderAdmin(actorId: Long, action: String, targetType: String, targetId: Long?) {
+private fun ApplicationCall.auditWorkOrderAdmin(actorId: Long, action: String, targetType: String, targetId: Long?, senderUsername: String? = null) {
     application.attributes.getOrNull(AuditLogWriterKey)?.write(
-        AuditEvent(actorId, action, targetType, targetId, "SUCCESS", requestContext().requestId, buildJsonObject { }),
+        AuditEvent(actorId, action, targetType, targetId, "SUCCESS", requestContext().requestId, buildJsonObject {
+            senderUsername?.let { put("senderUsername", it) }
+        }),
     )
 }
 
@@ -1033,6 +1076,7 @@ private fun WorkOrderFullCatalogPage.toResponse() = WorkOrderFullCatalogResponse
     val parseQuality: String, val orderYear: Int, val catalogRevision: Long, val rawContent: String, val sentAt: String, val sourceKey: String, val sourceName: String,
     val senderUsername: String?, val senderDisplay: String?, val senderGroupNickname: String?, val people: List<WorkOrderPersonResponse>, val images: List<WorkOrderImageResponse>,
     val vehicles: List<WorkOrderVehicleResponse>, val displayName: String?,
+    val passageSenderAlias: String? = null,
 )
 private fun WorkOrderRecord.toResponse() = WorkOrderResponse(
     id, orderNumber, rawPlate, normalizedPlate, vehicleType, declaredPeople, rawValidTime, location, verificationMethod,
@@ -1042,6 +1086,7 @@ private fun WorkOrderRecord.toResponse() = WorkOrderResponse(
     images.map { WorkOrderImageResponse(it.id, it.sha256, it.contentType, it.originalSize, it.previewAvailable, it.thumbnailAvailable, it.availability, it.kind, it.fileName, it.pageCount, it.sourceQuality) },
     vehicles.map { WorkOrderVehicleResponse(it.rawDescription, it.rawPlate, it.normalizedPlate, it.vehicleType) },
     displayName,
+    passageSenderAlias,
 )
 @Serializable private data class WorkOrderPersonResponse(val rawLine: String, val name: String?, val identityNumber: String?)
 @Serializable private data class WorkOrderVehicleResponse(val rawDescription: String, val rawPlate: String, val normalizedPlate: String, val vehicleType: String?)
@@ -1068,13 +1113,12 @@ private fun WechatMessageFullCatalogPage.toResponse() = WechatMessageFullCatalog
     val senderDisplay: String?,
     val senderGroupNickname: String?,
     val displayName: String,
-    val plateNumbers: List<String>,
-    val attachments: List<WorkOrderAttachmentResponse>,
-    val catalogRevision: Long,
+    val plateNumbers: List<String>, val attachments: List<WorkOrderAttachmentResponse>,
+    val catalogRevision: Long, val passageSenderAlias: String? = null,
 )
 private fun WechatMessageRecord.toResponse() = WechatMessageResponse(
-    id, businessType, rawContent, matchedSnippet, sentAt.toString(), sourceKey, sourceName, senderUsername,
-    senderDisplay, senderGroupNickname, displayName, plateNumbers, attachments.map(WorkOrderAttachment::toResponse), catalogRevision,
+    id, businessType, rawContent, matchedSnippet, sentAt.toString(), sourceKey, sourceName, senderUsername, senderDisplay,
+    senderGroupNickname, displayName, plateNumbers, attachments.map(WorkOrderAttachment::toResponse), catalogRevision, passageSenderAlias,
 )
 @Serializable private data class WorkOrderAttachmentResponse(
     val id: Long,

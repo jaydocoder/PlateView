@@ -60,13 +60,14 @@ enum class WorkOrderPassageState {
 }
 
 fun WechatMessage.resolvedSenderName(): String = sequenceOf(
+    passageSenderAlias,
     displayName.takeUnless { it.isBlank() || it == "未知发送者" },
     senderGroupNickname,
     senderDisplay,
     senderUsername,
 ).firstOrNull { !it.isNullOrBlank() }?.trim() ?: "未知发送者"
 
-fun WorkOrder.resolvedSenderName(): String = sequenceOf(displayName, senderGroupNickname, senderDisplay, senderUsername)
+fun WorkOrder.resolvedSenderName(): String = sequenceOf(passageSenderAlias, displayName, senderGroupNickname, senderDisplay, senderUsername)
     .firstOrNull { !it.isNullOrBlank() }?.trim() ?: "未知发送者"
 
 fun WechatMessage.hasAttachmentPlaceholderContent(): Boolean {
@@ -205,15 +206,24 @@ fun resolveWorkOrderPassageState(
     }
 }
 
+private const val JIADENGYU_CHECKPOINT_SOURCE_KEY = "31463879194@chatroom"
+private val otherPassageDestinationPattern = Regex(
+    "(?<!不)(?:前往|去往|驶往|进入|到达|去|到|目的地|通行地区|通行区域)\\s*[:：]?\\s*(?:禾木|东西列克|白哈巴)",
+)
+
 fun resolveWechatMessagePassageState(
     message: WechatMessage,
     now: ZonedDateTime = ZonedDateTime.now(beijingZoneId),
 ): WorkOrderPassageState? {
     if (message.businessType != "PASSAGE_MESSAGE") return null
-    val regionMatches = message.rawContent.contains("贾登峪") || message.rawContent.contains("喀纳斯")
-    if (!regionMatches) {
-        val hasExplicitOtherRegion = listOf("禾木", "白哈巴").any(message.rawContent::contains)
-        return if (hasExplicitOtherRegion) WorkOrderPassageState.AREA_MISMATCH else WorkOrderPassageState.AREA_UNKNOWN
+    if (message.sourceKey == JIADENGYU_CHECKPOINT_SOURCE_KEY) {
+        // 车道口群已识别的放行消息默认去喀纳斯，仅明确的其他目的地覆盖默认值。
+        if (otherPassageDestinationPattern.containsMatchIn(message.rawContent)) {
+            return WorkOrderPassageState.AREA_MISMATCH
+        }
+    } else if (!message.rawContent.contains("贾登峪") && !message.rawContent.contains("喀纳斯")) {
+        val hasOtherRegion = listOf("禾木", "白哈巴").any(message.rawContent::contains)
+        return if (hasOtherRegion) WorkOrderPassageState.AREA_MISMATCH else WorkOrderPassageState.AREA_UNKNOWN
     }
     val sentDate = runCatching { Instant.parse(message.sentAt).atZone(beijingZoneId).toLocalDate() }.getOrNull()
         ?: return WorkOrderPassageState.UNKNOWN

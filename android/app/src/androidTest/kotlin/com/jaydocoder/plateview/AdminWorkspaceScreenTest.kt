@@ -6,6 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -16,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
@@ -53,14 +59,16 @@ class AdminWorkspaceScreenTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun 工作台顶部与系统返回逐步回到访问过的标签() {
+    fun 工作台系统返回保留标签历史而顶部箭头直接离开() {
         var tab by mutableStateOf(AdminTab.Dashboard)
         var exits = 0
+        var homeNavigations = 0
         composeRule.setContent {
             PlateViewTheme {
                 AdminWorkspaceScreen(
                     uiState = AdminUiState(tab = tab, isLoading = false),
                     onNavigateUp = { exits++ }, onTabSelected = { tab = it }, onRefresh = {},
+                    onNavigateHome = { homeNavigations++ },
                     onCreateVehicle = {}, onEditVehicle = {}, onVehicleEditorChanged = {},
                     onDismissVehicleEditor = {}, onSaveVehicle = {}, onDeactivateVehicle = {},
                     onDismissVehicleDeactivation = {}, onConfirmVehicleDeactivation = {},
@@ -73,17 +81,23 @@ class AdminWorkspaceScreenTest {
         }
         composeRule.onNodeWithContentDescription("打开车辆档案").performClick()
         composeRule.onNodeWithText("数据导入").performClick()
+        composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.runOnIdle {
+            assertEquals(AdminTab.Vehicles, tab)
+            assertEquals(0, exits)
+        }
         composeRule.onNodeWithContentDescription("返回车辆查询").performClick()
         composeRule.runOnIdle {
             assertEquals(AdminTab.Vehicles, tab)
+            assertEquals(1, homeNavigations)
             assertEquals(0, exits)
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
         composeRule.runOnIdle {
             assertEquals(AdminTab.Dashboard, tab)
-            assertEquals(0, exits)
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
             assertEquals(1, exits)
+            assertEquals(1, homeNavigations)
         }
     }
 
@@ -614,10 +628,11 @@ class AdminWorkspaceScreenTest {
 
     @Test
     fun 审计页显示筛选范围汇总和异常状态() {
+        var selectedAction by mutableStateOf<String?>(null)
         val entry = ManagedAuditEntry(
             id = 301,
             actorUsername = "admin",
-            actionType = "VEHICLE_UPDATE",
+            actionType = "WECHAT_PASSAGE_SENDER_UPDATE",
             targetType = "VEHICLE",
             targetId = 101,
             resultStatus = "FAILURE",
@@ -633,7 +648,8 @@ class AdminWorkspaceScreenTest {
                         auditEntries = listOf(entry),
                         auditTotalCount = 1,
                         auditSummary = ManagedAuditSummary(1, 0, 1, 1),
-                        auditActionTypes = listOf("USER_LIST", "VEHICLE_UPDATE"),
+                        auditActionTypes = listOf("USER_LIST", "WECHAT_PASSAGE_SENDER_UPDATE", "FIXTURE_UNKNOWN"),
+                        auditFilter = com.jaydocoder.plateview.domain.admin.AuditFilter(actionType = selectedAction),
                     ),
                     onNavigateUp = {},
                     onTabSelected = {},
@@ -657,6 +673,7 @@ class AdminWorkspaceScreenTest {
                     onImportResolution = { _, _ -> },
                     onPublishImport = {},
                     onRollbackImport = {},
+                    onAuditActionTypeChanged = { selectedAction = it },
                 )
             }
         }
@@ -665,10 +682,17 @@ class AdminWorkspaceScreenTest {
         composeRule.onNodeWithTag("audit_action_selector").performClick()
         composeRule.onNodeWithText("查看账号列表").assertIsDisplayed()
         composeRule.onAllNodesWithText("USER_LIST").assertCountEquals(0)
+        composeRule.onNodeWithText("未识别操作 · FIXTURE_UNKNOWN").assertIsDisplayed()
+        composeRule.onNode(hasText("更新放行发送者配置") and hasClickAction()).performClick()
+        composeRule.runOnIdle { org.junit.Assert.assertEquals("WECHAT_PASSAGE_SENDER_UPDATE", selectedAction) }
+        composeRule.onNode(hasText("更新放行发送者配置") and hasAnyAncestor(hasTestTag("audit_action_selector")))
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithText("其他操作").assertCountEquals(0)
         composeRule.onNodeWithTag("admin_audit_list").performScrollToIndex(5)
         composeRule.onNodeWithTag("audit_entry_action_${entry.id}").assertIsDisplayed()
         composeRule.onNodeWithText("admin · 车辆档案 #101").assertIsDisplayed()
-        composeRule.onAllNodesWithText("VEHICLE_UPDATE").assertCountEquals(0)
+        composeRule.onNodeWithTag("audit_entry_action_${entry.id}")
+            .assert(hasText("更新放行发送者配置"))
         composeRule.onNodeWithText("2026年09月12日 00:03:19").assertIsDisplayed()
         composeRule.onAllNodesWithText("2026-09-11T16:03:19.230862Z").assertCountEquals(0)
     }
@@ -790,6 +814,32 @@ class AdminWorkspaceScreenTest {
 
         composeRule.onAllNodesWithText("微信同步").assertCountEquals(0)
         composeRule.onAllNodesWithTag("admin_wechat_sync_page").assertCountEquals(0)
+    }
+
+    @Test
+    fun 移出全局放行名单需要二次确认() {
+        val removed = mutableListOf<String>()
+        composeRule.setContent {
+            PlateViewTheme {
+                AdminWorkspaceScreen(
+                    uiState = AdminUiState(tab = AdminTab.WechatSync, isLoading = false, isPrimaryAdministrator = true,
+                        wechatPassageSenders = listOf(com.jaydocoder.plateview.domain.admin.WechatPassageSender("fixture-user", "群昵称", "测试放行者", true))),
+                    onNavigateUp = {}, onTabSelected = {}, onRefresh = {},
+                    onCreateVehicle = {}, onEditVehicle = {}, onVehicleEditorChanged = {}, onDismissVehicleEditor = {},
+                    onSaveVehicle = {}, onDeactivateVehicle = {}, onDismissVehicleDeactivation = {}, onConfirmVehicleDeactivation = {},
+                    onCreateUser = {}, onEditUser = {}, onUserEditorChanged = {}, onDismissUserEditor = {}, onSaveUser = {},
+                    onChooseImport = {}, onOpenImportBatch = {}, onDismissImportBatch = {}, onImportResolution = { _, _ -> },
+                    onPublishImport = {}, onRollbackImport = {}, onRemovePassageSender = { removed.add(it) },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("admin_wechat_sync_page").performScrollToNode(androidx.compose.ui.test.hasText("移出名单"))
+        composeRule.onNodeWithText("移出名单").performClick()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.runOnIdle { assertTrue(removed.isEmpty()) }
+        composeRule.onNodeWithText("移出名单").performClick()
+        composeRule.onNodeWithText("确认移出").performClick()
+        composeRule.runOnIdle { assertEquals(listOf("fixture-user"), removed) }
     }
 
     @Test

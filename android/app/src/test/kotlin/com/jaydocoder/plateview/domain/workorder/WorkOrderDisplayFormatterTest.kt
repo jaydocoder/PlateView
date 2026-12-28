@@ -439,6 +439,34 @@ class WorkOrderDisplayFormatterTest {
     }
 
     @Test
+    fun `车道口群放行未写目的地时默认喀纳斯并保留日期校验`() {
+        val message = sampleMessage("新A00001，明天予以通行，禾木有活动", "2026-09-20T03:00:00Z")
+            .copy(sourceKey = "31463879194@chatroom")
+        assertEquals(WorkOrderPassageState.NOT_STARTED, resolveWechatMessagePassageState(message, beijingTime(2026, 9, 20, 12, 0)))
+        assertEquals(WorkOrderPassageState.VALID, resolveWechatMessagePassageState(message, beijingTime(2026, 9, 21, 12, 0)))
+        assertEquals(WorkOrderPassageState.EXPIRED, resolveWechatMessagePassageState(message, beijingTime(2026, 9, 22, 12, 0)))
+    }
+
+    @Test
+    fun `车道口群放行以明确目的地为准而不是沿途地名`() {
+        val now = beijingTime(2026, 9, 20, 12, 0)
+        for (destination in listOf("禾木", "东西列克", "白哈巴")) {
+            val message = sampleMessage("新A00001，经贾登峪前往$destination，请放行", "2026-09-20T03:00:00Z")
+                .copy(sourceKey = "31463879194@chatroom")
+            assertEquals(WorkOrderPassageState.AREA_MISMATCH, resolveWechatMessagePassageState(message, now))
+        }
+    }
+
+    @Test
+    fun `只有车道口群已分类放行消息才套用默认地区`() {
+        val now = beijingTime(2026, 9, 20, 12, 0)
+        val message = sampleMessage("新A00001，予以通行", "2026-09-20T03:00:00Z")
+        assertEquals(WorkOrderPassageState.VALID, resolveWechatMessagePassageState(message.copy(sourceKey = "31463879194@chatroom"), now))
+        assertEquals(WorkOrderPassageState.AREA_UNKNOWN, resolveWechatMessagePassageState(message.copy(sourceName = "贾登峪车道口"), now))
+        assertEquals(null, resolveWechatMessagePassageState(message.copy(sourceKey = "31463879194@chatroom", businessType = "GENERAL_MESSAGE"), now))
+    }
+
+    @Test
     fun `姓名行和下一条身份证行会合并并删除重复身份证`() {
         val people = listOf(
             WorkOrderPerson("1. 孙佐伟", null, null),

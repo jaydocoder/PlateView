@@ -161,14 +161,11 @@ internal fun supportsLiquidBackdrop(
     device: String = "",
 ): Boolean {
     if (lowRam || !hardwareAccelerated || powerSave) return false
-    val maker = manufacturer.trim().uppercase()
-    val deviceBrand = brand.trim().uppercase()
-    if (sdkInt == Build.VERSION_CODES.BAKLAVA) {
-        return maker == "OPPO" && deviceBrand == "OPPO" && model.equals("PKM110", ignoreCase = true) &&
-            device.equals("OP5DD7L1", ignoreCase = true)
-    }
-    val blocked = setOf("HONOR", "HUAWEI", "REALME", "OPPO", "VIVO")
-    return sdkInt == Build.VERSION_CODES.VANILLA_ICE_CREAM && maker !in blocked && deviceBrand !in blocked
+    // 未验证的机型和系统版本默认不创建实时采样层。
+    return sdkInt == Build.VERSION_CODES.BAKLAVA &&
+        manufacturer.trim().equals("OPPO", ignoreCase = true) &&
+        brand.trim().equals("OPPO", ignoreCase = true) &&
+        model.equals("PKM110", ignoreCase = true) && device.equals("OP5DD7L1", ignoreCase = true)
 }
 
 internal fun shouldUseLiquidBackdrop(context: Context, hardwareAccelerated: Boolean): Boolean =
@@ -253,7 +250,9 @@ fun GlassSurface(
     contentBackdrop: Backdrop? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val backdrop = (contentBackdrop ?: LocalLiquidBackdrop.current).takeIf { sampleBackdrop }
+    val backdrop = (contentBackdrop ?: LocalLiquidBackdrop.current)?.takeIf {
+        sampleBackdrop && shouldUseLiquidBackdrop(LocalContext.current, LocalView.current.isHardwareAccelerated)
+    }
     val style = glassStyle(material, elevated)
     val levelAlpha = when (level) {
         GlassSurfaceLevel.Page -> 0.86f
@@ -602,6 +601,7 @@ fun RowScope.GlassNavigationItem(
     label: String,
     icon: ImageVector,
     selected: Boolean,
+    isShortcut: Boolean = false,
     onClick: () -> Unit,
 ) {
     val view = LocalView.current
@@ -620,12 +620,12 @@ fun RowScope.GlassNavigationItem(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                role = Role.Tab,
+                role = if (isShortcut) Role.Button else Role.Tab,
             ) {
                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                 onClick()
             }
-            .semantics { this.selected = selected }
+            .then(if (isShortcut) Modifier else Modifier.semantics { this.selected = selected })
             .padding(vertical = 5.dp),
         horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -641,7 +641,7 @@ fun RowScope.GlassNavigationItem(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = if (isShortcut) null else label,
                 modifier = Modifier
                     .size(21.dp)
                     .testTag("glass_navigation_icon_$label"),

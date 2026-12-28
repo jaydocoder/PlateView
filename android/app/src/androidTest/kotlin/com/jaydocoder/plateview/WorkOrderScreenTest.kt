@@ -263,7 +263,7 @@ class WorkOrderScreenTest {
 
     @Test
     fun 车单详情使用景区横幅和分组完整展示关键信息() {
-        val workOrder = sampleWorkOrder()
+        val workOrder = sampleWorkOrder().copy(vehicleType = null, location = "合成地点甲\n合成地点乙\n合成地点丙")
         composeRule.setContent {
             PlateViewTheme {
                 WorkOrderDetailScreen(
@@ -304,6 +304,15 @@ class WorkOrderScreenTest {
         composeRule.onNodeWithText("新H·B8V00、新H·E6Q96、新H·C5J11").assertIsDisplayed()
         composeRule.onNodeWithTag("work_order_field_人数").assertIsDisplayed()
         composeRule.onNodeWithTag("work_order_field_时间").assertIsDisplayed()
+        val locationCard = composeRule.onNodeWithTag("work_order_field_地点").performScrollTo()
+        val methodCard = composeRule.onNodeWithTag("work_order_field_方式")
+        val locationBounds = locationCard.fetchSemanticsNode().boundsInRoot
+        val methodBounds = methodCard.fetchSemanticsNode().boundsInRoot
+        assertTrue(locationBounds.right < methodBounds.left)
+        assertTrue(kotlin.math.abs(locationBounds.width - methodBounds.width) <= 1f)
+        org.junit.Assert.assertEquals(locationBounds.top, methodBounds.top, 1f)
+        org.junit.Assert.assertEquals(locationBounds.bottom, methodBounds.bottom, 1f)
+        composeRule.onNodeWithText("合成地点甲\n合成地点乙\n合成地点丙").assertIsDisplayed()
         composeRule.onNodeWithTag("work_order_detail_list").performScrollToIndex(4)
         composeRule.onNodeWithText("人员信息").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("work_order_people_text").assertIsDisplayed()
@@ -476,9 +485,9 @@ class WorkOrderScreenTest {
     @Test
     fun 首页重点发送者使用三个独立强调样式() {
         val messages = listOf(
-            sampleWechatMessage(901, "wxid_b0rmsm0lwqjk22", "孙主任"),
-            sampleWechatMessage(902, "xurujun9599", "徐站"),
-            sampleWechatMessage(903, "wxid_2493514935112", "三叔"),
+            sampleWechatMessage(901, "wxid_b0rmsm0lwqjk22", "群昵称甲").copy(passageSenderAlias = "孙主任"),
+            sampleWechatMessage(902, "xurujun9599", "群昵称乙").copy(passageSenderAlias = "徐站"),
+            sampleWechatMessage(903, "wxid_2493514935112", "群昵称丙").copy(passageSenderAlias = "三叔"),
         )
         composeRule.setContent {
             PlateViewTheme {
@@ -506,9 +515,9 @@ class WorkOrderScreenTest {
     @Test
     fun 首页重点发送者车单显示发送者称呼和强调样式() {
         val workOrders = listOf(
-            sampleWorkOrder().copy(id = 911, orderNumber = "0923001", senderUsername = "wxid_b0rmsm0lwqjk22", senderDisplay = "孙主任", senderGroupNickname = null),
-            sampleWorkOrder().copy(id = 912, orderNumber = "0923002", senderUsername = "xurujun9599", senderDisplay = "徐站", senderGroupNickname = null),
-            sampleWorkOrder().copy(id = 913, orderNumber = "0923003", senderUsername = "wxid_2493514935112", senderDisplay = "三叔", senderGroupNickname = null),
+            sampleWorkOrder().copy(id = 911, orderNumber = "0923001", senderUsername = "wxid_b0rmsm0lwqjk22", passageSenderAlias = "孙主任"),
+            sampleWorkOrder().copy(id = 912, orderNumber = "0923002", senderUsername = "xurujun9599", passageSenderAlias = "徐站"),
+            sampleWorkOrder().copy(id = 913, orderNumber = "0923003", senderUsername = "wxid_2493514935112", passageSenderAlias = "三叔"),
         )
         composeRule.setContent {
             PlateViewTheme {
@@ -524,6 +533,18 @@ class WorkOrderScreenTest {
         composeRule.onNodeWithTag("important_work_order_sender_director", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("important_work_order_sender_station_master", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("important_work_order_sender_uncle", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+    }
+    @Test
+    fun 首页动态放行者别称使用稳定强调样式() {
+        val message = sampleWechatMessage(920, "wxid-new-leader", "原始昵称").copy(passageSenderAlias = "新领导")
+        composeRule.setContent { PlateViewTheme { SearchScreen(
+            uiState = SearchUiState(query = "通行", wechatMessages = listOf(message)),
+            onQueryChanged = {}, onCandidateSelected = {}, onWorkOrderSelected = {}, onWechatMessageSelected = {},
+            onHistorySelected = {}, onDeleteHistory = {}, onClearHistory = {}, onRetry = {},
+            avatar = AvatarCacheEntry(null, null, 0L), onOpenProfile = {},
+        ) } }
+        composeRule.onNodeWithText("新领导").assertIsDisplayed()
+        composeRule.onNodeWithTag("important_sender_dynamic_1896188039", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
     }
 
     @Test

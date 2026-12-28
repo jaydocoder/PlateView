@@ -132,7 +132,7 @@ data class WorkOrderDto(
     val remarks: String?, val status: String, val parseQuality: String, val catalogRevision: Long, val rawContent: String,
     val sentAt: String, val sourceKey: String, val sourceName: String, val senderUsername: String?, val senderDisplay: String?,
     val senderGroupNickname: String?, val people: List<WorkOrderPersonDto> = emptyList(), val images: List<WorkOrderImageDto> = emptyList(),
-    val vehicles: List<WorkOrderVehicleDto> = emptyList(), val displayName: String? = null,
+    val vehicles: List<WorkOrderVehicleDto> = emptyList(), val displayName: String? = null, val passageSenderAlias: String? = null,
 )
 data class WorkOrderPersonDto(val rawLine: String, val name: String?, val identityNumber: String?)
 data class WorkOrderVehicleDto(val rawDescription: String, val rawPlate: String, val normalizedPlate: String, val vehicleType: String?)
@@ -157,6 +157,7 @@ data class WechatMessageDto(
     val plateNumbers: List<String> = emptyList(),
     val attachments: List<WorkOrderAttachmentDto> = emptyList(),
     val catalogRevision: Long = 0,
+    val passageSenderAlias: String? = null,
 )
 data class WorkOrderAttachmentDto(
     val id: Long,

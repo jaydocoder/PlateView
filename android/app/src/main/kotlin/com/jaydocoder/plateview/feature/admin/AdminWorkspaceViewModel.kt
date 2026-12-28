@@ -168,6 +168,37 @@ class AdminWorkspaceViewModel @Inject constructor(
         }
     }
 
+    suspend fun passageCandidates(sourceKey: String, query: String, offset: Int): com.jaydocoder.plateview.domain.admin.PassageCandidatePage {
+        check(_uiState.value.isPrimaryAdministrator) { "没有放行名单管理权限" }
+        val session = checkNotNull(sessionProvider.session.first()) { "请重新登录" }
+        return repository.passageCandidates(session.accessToken, sourceKey, query, offset)
+    }
+
+    fun addPassageSenders(selected: List<com.jaydocoder.plateview.domain.admin.PassageCandidate>) {
+        if (_uiState.value.isSaving || !_uiState.value.isPrimaryAdministrator || selected.isEmpty()) return
+        launchAdminAction(operation = "添加放行者") { token ->
+            _uiState.update { it.copy(isSaving = true, failure = null) }
+            val current = repository.getWechatPassageSenders(token)
+            _uiState.update { it.copy(wechatPassageSenders = current) }
+            val existing = current.map { it.senderUsername }.toSet()
+            for (person in selected.distinctBy { it.senderUsername }.filterNot { it.senderUsername in existing }) {
+                val sender = com.jaydocoder.plateview.domain.admin.WechatPassageSender(person.senderUsername, person.displayName, person.displayName, true)
+                repository.saveWechatPassageSender(token, sender)
+                _uiState.update { it.copy(wechatPassageSenders = it.wechatPassageSenders + sender) }
+            }
+            _uiState.update { it.copy(isSaving = false) }
+        }
+    }
+
+    fun removePassageSender(username: String) {
+        if (_uiState.value.isSaving || !_uiState.value.isPrimaryAdministrator) return
+        launchAdminAction(operation = "移出放行名单") { token ->
+            _uiState.update { it.copy(isSaving = true, failure = null) }
+            repository.removePassageSender(token, username)
+            _uiState.update { state -> state.copy(isSaving = false, wechatPassageSenders = state.wechatPassageSenders.filterNot { it.senderUsername == username }) }
+        }
+    }
+
     fun saveWechatPassageSender(sender: com.jaydocoder.plateview.domain.admin.WechatPassageSender) {
         launchAdminAction { accessToken ->
             _uiState.update { it.copy(isSaving = true, failure = null) }

@@ -1,1 +1,5 @@
+@catalogEvents path /client/catalog-events /client/catalog-events/
+reverse_proxy @catalogEvents api:8080 {
+    flush_interval 100ms
+}
 reverse_proxy api:8080

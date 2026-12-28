@@ -210,6 +210,39 @@ internal class WorkOrderService(private val dataSource: DataSource) {
             .fetch().map { WechatPassageSender(it.get(0, String::class.java)!!, it.get(1, String::class.java), it.get(2, String::class.java)!!, it.get(3, Boolean::class.java)!!) }
     }
 
+    fun passageSenderCandidates(sourceKey: String, query: String, offset: Int, limit: Int): WechatPassageSenderCandidates {
+        require(sourceKey in KNOWN_SOURCES) { "微信采集来源无效" }
+        require(query.length <= 255 && offset in 0..1_000_000 && limit in 1..100) { "候选发送者查询参数无效" }
+        return dataSource.connection.use { connection ->
+            val messages = WECHAT_MESSAGES
+            val account = messages.SENDER_USERNAME
+            val name = DSL.coalesce(DSL.nullif(DSL.trim(messages.SENDER_GROUP_NICKNAME), ""),
+                DSL.nullif(DSL.trim(messages.SENDER_DISPLAY), ""), account)
+            val latest = DSL.select(account, name.`as`("display_name")).distinctOn(account)
+                .from(messages).join(WECHAT_SOURCES).on(WECHAT_SOURCES.ID.eq(messages.SOURCE_ID))
+                .where(WECHAT_SOURCES.SOURCE_KEY.eq(sourceKey)).and(DSL.trim(account).ne(""))
+                .orderBy(account, messages.SENT_AT.desc(), messages.ID.desc()).asTable("latest")
+            val username = latest.field(account)!!
+            val display = latest.field("display_name", String::class.java)!!
+            val needle = query.trim()
+            val rows = JooqConfiguration.dsl(connection).select(username, display).from(latest)
+                .where(username.containsIgnoreCase(needle).or(display.containsIgnoreCase(needle)))
+                .orderBy(username).limit(limit + 1).offset(offset)
+                .fetch { WechatPassageSenderCandidate(it.value1()!!, it.value2()!!) }
+            WechatPassageSenderCandidates(rows.take(limit), rows.size > limit)
+        }
+    }
+
+    fun deletePassageSender(senderUsername: String) {
+        require(senderUsername.isNotBlank() && senderUsername.length <= 255) { "微信发送者标识无效" }
+        val account = senderUsername.trim()
+        transaction { connection ->
+            val removed = JooqConfiguration.dsl(connection).deleteFrom(WECHAT_PASSAGE_SENDERS)
+                .where(WECHAT_PASSAGE_SENDERS.SENDER_USERNAME.eq(account)).returning(WECHAT_PASSAGE_SENDERS.ENABLED).fetchOne()
+            if (removed?.enabled == true) connection.refreshPassageSenderCatalog(account, false)
+        }
+    }
+
     fun savePassageSender(sender: WechatPassageSender) {
         require(sender.senderUsername.isNotBlank() && sender.senderUsername.length <= 255) { "微信发送者标识无效" }
         require(sender.displayAlias.isNotBlank() && sender.displayAlias.length <= 255) { "应用显示称呼无效" }
@@ -1816,6 +1849,7 @@ internal class WorkOrderService(private val dataSource: DataSource) {
             people = people,
             images = images,
             vehicles = vehicles,
+            passageSenderAlias = result.get("display_alias", String::class.java),
             displayName = resolveWechatSenderDisplayName(
                 result.get("display_alias", String::class.java),
                 result.get("sender_group_nickname", String::class.java),
@@ -1879,6 +1913,7 @@ internal class WorkOrderService(private val dataSource: DataSource) {
             senderUsername = result.get("sender_username", String::class.java),
             senderDisplay = result.get("sender_display", String::class.java),
             senderGroupNickname = result.get("sender_group_nickname", String::class.java),
+            passageSenderAlias = result.get("display_alias", String::class.java),
             displayName = displayName,
             plateNumbers = plates,
             attachments = attachments,
@@ -2107,16 +2142,16 @@ internal class WorkOrderService(private val dataSource: DataSource) {
             val parsed = WorkOrderParser.parse(message.rawContent)
             JooqConfiguration.dsl(this)
                 .update(WECHAT_MESSAGES)
-                .set(DSL.field("business_type"), WorkOrderParser.classify(parsed, message.rawContent, enabled))
-                .set(DSL.field("catalog_revision"), revision)
-                .where(DSL.field("id").eq(message.id))
+                .set(WECHAT_MESSAGES.BUSINESS_TYPE, WorkOrderParser.classify(parsed, message.rawContent, enabled))
+                .set(WECHAT_MESSAGES.CATALOG_REVISION, revision)
+                .where(WECHAT_MESSAGES.ID.eq(message.id))
                 .execute()
         }
         val messageIds = messages.map(PassageSenderMessage::id)
         JooqConfiguration.dsl(this)
             .update(WORK_ORDER_RECORDS)
-            .set(DSL.field("catalog_revision"), revision)
-            .where(DSL.field("message_id", Long::class.java).`in`(messageIds))
+            .set(WORK_ORDER_RECORDS.CATALOG_REVISION, revision)
+            .where(WORK_ORDER_RECORDS.MESSAGE_ID.`in`(messageIds))
             .execute()
         val groups = JooqConfiguration.dsl(this)
             .selectDistinct(
@@ -2141,12 +2176,12 @@ internal class WorkOrderService(private val dataSource: DataSource) {
         JooqConfiguration.dsl(this)
             .update(WORK_ORDER_CATALOG_STATE)
             .set(
-                DSL.field("revision", Long::class.java),
-                DSL.field("revision", Long::class.java).plus(1),
+                WORK_ORDER_CATALOG_STATE.REVISION,
+                WORK_ORDER_CATALOG_STATE.REVISION.plus(1L),
             )
-            .where(DSL.field("id", Long::class.java).eq(1))
-            .returning(DSL.field("revision", Long::class.java))
-            .fetchOne(0, Long::class.java) ?: error("无法更新目录版本")
+            .where(WORK_ORDER_CATALOG_STATE.ID.eq(1))
+            .returningResult(WORK_ORDER_CATALOG_STATE.REVISION)
+            .fetchOne(WORK_ORDER_CATALOG_STATE.REVISION) ?: error("无法更新目录版本")
 
     private fun Connection.catalogRevision(): Long =
         JooqConfiguration.dsl(this)
@@ -2418,8 +2453,7 @@ internal data class WorkOrderRecord(
     val remarks: String?, val status: String, val parseQuality: String, val orderYear: Int, val catalogRevision: Long, val rawContent: String,
     val sentAt: Instant, val sourceKey: String, val sourceName: String, val senderUsername: String?, val senderDisplay: String?,
     val senderGroupNickname: String?, val people: List<WorkOrderPerson>, val images: List<WorkOrderImage>,
-    val vehicles: List<WorkOrderVehicle>,
-    val displayName: String? = null,
+    val vehicles: List<WorkOrderVehicle>, val displayName: String? = null, val passageSenderAlias: String? = null,
 )
 internal data class WorkOrderPerson(val rawLine: String, val name: String?, val identityNumber: String?)
 internal data class WorkOrderVehicle(val rawDescription: String, val rawPlate: String, val normalizedPlate: String, val vehicleType: String?)
@@ -2429,61 +2463,32 @@ internal data class WorkOrderImage(
     val pageCount: Int? = null, val sourceQuality: String = "UNKNOWN",
 )
 internal data class WorkOrderAttachment(
-    val id: Long,
-    val kind: String,
-    val fileName: String?,
-    val sha256: String?,
-    val contentType: String?,
-    val originalSize: Long?,
-    val previewAvailable: Boolean,
-    val thumbnailAvailable: Boolean,
-    val availability: String,
-    val pageCount: Int?,
-    val sourceQuality: String = "UNKNOWN",
+    val id: Long, val kind: String, val fileName: String?, val sha256: String?, val contentType: String?,
+    val originalSize: Long?, val previewAvailable: Boolean, val thumbnailAvailable: Boolean, val availability: String,
+    val pageCount: Int?, val sourceQuality: String = "UNKNOWN",
 )
 internal data class WorkOrderAttachmentCatalogItem(
-    val id: Long,
-    val kind: String,
-    val fileName: String?,
-    val sha256: String?,
-    val contentType: String?,
-    val originalSize: Long?,
-    val sentAt: Instant?,
-    val originalAvailable: Boolean,
-    val previewAvailable: Boolean,
-    val thumbnailAvailable: Boolean,
-    val availability: String,
-    val sourceQuality: String,
-    val pageCount: Int?,
+    val id: Long, val kind: String, val fileName: String?, val sha256: String?, val contentType: String?,
+    val originalSize: Long?, val sentAt: Instant?, val originalAvailable: Boolean, val previewAvailable: Boolean,
+    val thumbnailAvailable: Boolean, val availability: String, val sourceQuality: String, val pageCount: Int?,
 )
 internal data class WorkOrderAttachmentCatalogPage(val items: List<WorkOrderAttachmentCatalogItem>, val hasMore: Boolean)
 internal data class WechatMessageRecord(
-    val id: Long,
-    val businessType: String,
-    val rawContent: String,
-    val matchedSnippet: String,
-    val sentAt: Instant,
-    val sourceKey: String,
-    val sourceName: String,
-    val senderUsername: String?,
-    val senderDisplay: String?,
-    val senderGroupNickname: String?,
-    val displayName: String,
-    val plateNumbers: List<String>,
-    val attachments: List<WorkOrderAttachment>,
-    val catalogRevision: Long,
+    val id: Long, val businessType: String, val rawContent: String, val matchedSnippet: String, val sentAt: Instant,
+    val sourceKey: String, val sourceName: String, val senderUsername: String?, val senderDisplay: String?,
+    val senderGroupNickname: String?, val displayName: String, val plateNumbers: List<String>,
+    val attachments: List<WorkOrderAttachment>, val catalogRevision: Long, val passageSenderAlias: String? = null,
 )
 internal data class WechatMessagePage(val records: List<WechatMessageRecord>, val nextOffset: Int?)
 internal data class WechatMessageChangePage(
-    val catalogVersion: Long,
-    val nextVersion: Long,
-    val nextId: Long,
-    val hasMore: Boolean,
-    val records: List<WechatMessageRecord>,
-    val tombstones: List<CatalogTombstone>,
-    val fullSyncRequired: Boolean,
+    val catalogVersion: Long, val nextVersion: Long, val nextId: Long, val hasMore: Boolean,
+    val records: List<WechatMessageRecord>, val tombstones: List<CatalogTombstone>, val fullSyncRequired: Boolean,
 )
 internal data class WechatMessageFullCatalogPage(val catalogVersion: Long, val records: List<WechatMessageRecord>, val hasMore: Boolean)
+@kotlinx.serialization.Serializable
+internal data class WechatPassageSenderCandidate(val senderUsername: String, val displayName: String)
+@kotlinx.serialization.Serializable
+internal data class WechatPassageSenderCandidates(val items: List<WechatPassageSenderCandidate>, val hasMore: Boolean)
 internal data class WechatPassageSender(val senderUsername: String, val originalDisplayName: String?, val displayAlias: String, val enabled: Boolean)
 private data class ExistingPassageSender(val displayAlias: String, val enabled: Boolean)
 private data class PassageSenderMessage(val id: Long, val rawContent: String)

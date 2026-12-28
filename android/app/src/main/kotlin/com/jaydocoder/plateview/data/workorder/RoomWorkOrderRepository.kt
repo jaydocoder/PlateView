@@ -62,7 +62,7 @@ class RoomWorkOrderRepository @Inject constructor(
         val startedAt = SystemClock.elapsedRealtime()
         val normalized = normalize(keyword)
         return searchEpochCache(
-            orderResults, userId, { dao.state(userId)?.catalogVersion ?: 0L }, normalized, limit,
+            orderResults, userId, { dao.state(userId)?.let { if (it.orderNeedsRebuild) it.catalogVersion.inv() else it.catalogVersion } ?: 0L }, normalized, limit,
             SearchMetricKind.WORK_ORDER, SystemClock.elapsedRealtime() - startedAt,
         ) { searchIndex.searchWorkOrdersDetailed(userId, normalized, limit.coerceIn(1, 50)) }
     }
@@ -76,7 +76,7 @@ class RoomWorkOrderRepository @Inject constructor(
         val startedAt = SystemClock.elapsedRealtime()
         val normalized = normalize(keyword)
         return searchEpochCache(
-            messageResults, userId, { dao.state(userId)?.messageCatalogVersion ?: 0L }, normalized, limit,
+            messageResults, userId, { dao.state(userId)?.let { if (it.messageNeedsRebuild) it.messageCatalogVersion.inv() else it.messageCatalogVersion } ?: 0L }, normalized, limit,
             SearchMetricKind.WECHAT_MESSAGE, SystemClock.elapsedRealtime() - startedAt,
         ) { searchIndex.searchMessagesDetailed(userId, normalized, limit.coerceIn(1, 50)) }
     }
@@ -138,6 +138,9 @@ class RoomWorkOrderRepository @Inject constructor(
         return record
     }
 
+    override suspend fun needsCatalogRepair(userId: Long, orders: Boolean, messages: Boolean): Boolean =
+        dao.state(userId)?.let { (orders && it.orderNeedsRebuild) || (messages && it.messageNeedsRebuild) } ?: false
+
     override suspend fun synchronize(
         accessToken: String,
         userId: Long,
@@ -155,37 +158,37 @@ class RoomWorkOrderRepository @Inject constructor(
         searchIndex.ensureReady()
         val now = System.currentTimeMillis()
         var state = dao.state(userId) ?: WorkOrderCatalogStateEntity(userId, 0, 0, 0)
-        if (!forceVersionCheck && state.checkedAtEpochMillis > 0 && now - state.checkedAtEpochMillis < VERSION_CHECK_INTERVAL_MILLIS) {
+        if (!forceVersionCheck && !state.orderNeedsRebuild && !state.messageNeedsRebuild && state.checkedAtEpochMillis > 0 && now - state.checkedAtEpochMillis < VERSION_CHECK_INTERVAL_MILLIS) {
             return@withLock WorkOrderSyncResult(false, state.catalogVersion, state.messageCatalogVersion)
         }
         var refreshed = false
         val limits = runtimePolicyProvider.policy.value
         val auth = bearer(accessToken)
-        if (limits.workOrderResultLimit > 0) {
-            val target = targetWorkOrderRevision ?: api.catalogVersion(auth).catalogVersion
-            refreshed = syncCatalogSnapshot(state.catalogVersion, target, state.orderGeneration,
+        if (limits.workOrderResultLimit > 0 && targetWorkOrderRevision != null) {
+            val target = targetWorkOrderRevision
+            refreshed = syncCatalogSnapshot(state.catalogVersion, target, state.orderGeneration, repairLegacy = state.orderNeedsRebuild,
                 changes = { v, id -> api.changes(auth, v, id, target, PAGE_SIZE).let { p ->
                     CatalogDelta(p.catalogVersion, p.nextVersion, p.nextId, p.hasMore, p.fullSyncRequired, p.records, p.tombstones.map { it.entityId })
                 } }, full = { id -> api.fullWorkOrderCatalog(auth, id, target, PAGE_SIZE).let { CatalogPage(it.catalogVersion, it.nextAfterId, it.hasMore, it.records) } },
                 idOf = WorkOrderDto::id, discardOthers = { mutate { dao.discardOtherOrders(userId, it) } },
                 cloneActive = { mutate { dao.cloneOrders(userId, state.orderGeneration, it) } },
             ) { gen, rows, removed, publish ->
-                val next = if (publish) state.copy(orderGeneration = gen, catalogVersion = target, checkedAtEpochMillis = 0) else null
+                val next = if (publish) state.copy(orderGeneration = gen, catalogVersion = target, checkedAtEpochMillis = 0, orderNeedsRebuild = false) else null
                 val entities = rows.map { it.toDomain().toEntity(userId, gson, now, now).copy(generation = gen) }
                 mutate { dao.orderPage(userId, gen, entities, removed, next) }
                 if (next != null) state = next
             }
         }
-        if (limits.wechatMessageResultLimit > 0) {
-            val target = targetMessageRevision ?: api.catalogVersion(auth).catalogVersion
-            val changed = syncCatalogSnapshot(state.messageCatalogVersion, target, state.messageGeneration,
+        if (limits.wechatMessageResultLimit > 0 && targetMessageRevision != null) {
+            val target = targetMessageRevision
+            val changed = syncCatalogSnapshot(state.messageCatalogVersion, target, state.messageGeneration, repairLegacy = state.messageNeedsRebuild,
                 changes = { v, id -> api.messageChanges(auth, v, id, target, PAGE_SIZE).let { p ->
                     CatalogDelta(p.catalogVersion, p.nextVersion, p.nextId, p.hasMore, p.fullSyncRequired, p.records, p.tombstones.map { it.entityId })
                 } }, full = { id -> api.fullMessageCatalog(auth, id, target, PAGE_SIZE).let { CatalogPage(it.catalogVersion, it.nextAfterId, it.hasMore, it.records) } },
                 idOf = WechatMessageDto::id, discardOthers = { mutate { dao.discardOtherMessages(userId, it) } },
                 cloneActive = { mutate { dao.cloneMessages(userId, state.messageGeneration, it) } },
             ) { gen, rows, removed, publish ->
-                val next = if (publish) state.copy(messageGeneration = gen, messageCatalogVersion = target, checkedAtEpochMillis = 0) else null
+                val next = if (publish) state.copy(messageGeneration = gen, messageCatalogVersion = target, checkedAtEpochMillis = 0, messageNeedsRebuild = false) else null
                 val entities = rows.map { it.toDomain().toEntity(userId, gson, it.catalogRevision, now, now).copy(generation = gen) }
                 mutate { dao.messagePage(userId, gen, entities, removed, next) }
                 if (next != null) state = next
@@ -929,6 +932,7 @@ private fun WorkOrderDto.toDomain() = WorkOrder(
     vehicles = vehicles.map { WorkOrderVehicle(it.rawDescription, it.rawPlate, it.normalizedPlate, it.vehicleType) },
     orderYear = orderYear,
     displayName = displayName,
+    passageSenderAlias = passageSenderAlias,
 )
 
 private fun WechatMessageDto.toDomain() = WechatMessage(
@@ -944,15 +948,11 @@ private fun WechatMessageDto.toDomain() = WechatMessage(
     senderGroupNickname = senderGroupNickname,
     displayName = displayName,
     plateNumbers = plateNumbers,
-    attachments = attachments.map {
-        WorkOrderAttachment(it.id, it.kind, it.fileName, it.sha256, it.contentType, it.originalSize, it.previewAvailable, it.thumbnailAvailable, it.availability, it.pageCount, it.sourceQuality)
-    },
+    attachments = attachments.map { WorkOrderAttachment(it.id, it.kind, it.fileName, it.sha256, it.contentType, it.originalSize, it.previewAvailable, it.thumbnailAvailable, it.availability, it.pageCount, it.sourceQuality) },
+    passageSenderAlias = passageSenderAlias,
 )
-
 internal fun workOrderLatestGroupKey(userId: Long, sourceKey: String, orderYear: Int, orderNumber: String?, recordId: Long): String =
-    orderNumber?.trim()?.takeIf(String::isNotEmpty)
-        ?.let { listOf(userId, sourceKey, orderYear, it).joinToString("|") }
-        ?: "record|$userId|$recordId"
+    orderNumber?.trim()?.takeIf(String::isNotEmpty)?.let { listOf(userId, sourceKey, orderYear, it).joinToString("|") } ?: "record|$userId|$recordId"
 
 private fun WorkOrder.toEntity(userId: Long, gson: Gson, cachedAt: Long, lastValidatedAt: Long) = WorkOrderCacheEntity(
     userId = userId,
@@ -973,7 +973,8 @@ private fun WorkOrder.toEntity(userId: Long, gson: Gson, cachedAt: Long, lastVal
     senderDisplay = senderDisplay,
     senderGroupNickname = senderGroupNickname,
     displayName = displayName,
-    searchableText = listOfNotNull(orderNumber, rawPlate, normalizedPlate, rawContent).joinToString("").uppercase().replace(Regex("[\\s，。；：、,.;:()（）【】\\[\\]_-]+"), ""),
+    passageSenderAlias = passageSenderAlias,
+    searchableText = listOfNotNull(orderNumber, rawPlate, normalizedPlate, rawContent, passageSenderAlias).joinToString("").uppercase().replace(Regex("[\\s，。；：、,.;:()（）【】\\[\\]_-]+"), ""),
     latestGroupKey = workOrderLatestGroupKey(userId, sourceKey, orderYear, orderNumber, id),
     displaySummary = listOfNotNull(orderNumber, rawPlate, sourceName, rawValidTime, location).joinToString(" · "),
     catalogRevision = catalogRevision,
@@ -996,6 +997,7 @@ private fun WechatMessage.toEntity(userId: Long, gson: Gson, catalogRevision: Lo
     senderGroupNickname = senderGroupNickname,
     sourceKey = sourceKey,
     plateNumbers = plateNumbers.joinToString("|"),
+    passageSenderAlias = passageSenderAlias,
     displaySummary = listOfNotNull(displayName, senderDisplay, senderGroupNickname, sourceName).joinToString(" · "),
     searchableText = listOf(displayName, senderDisplay, senderGroupNickname, sourceName, rawContent, plateNumbers.joinToString())
         .joinToString("").uppercase().replace(Regex("[\\s，。；：、,.;:()（）【】\\[\\]_-]+"), ""),

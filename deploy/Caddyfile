@@ -11,7 +11,8 @@ api.plateview.top {
 			}
 		}
 	}
-	encode zstd gzip
+	@catalogCompressible not path /client/catalog-events /client/catalog-events/
+	encode @catalogCompressible zstd gzip
 	log_append request_id {http.request.header.X-Request-ID}
 	redir /web /web/ permanent
 	handle_path /updates/* {

@@ -65,6 +65,8 @@ interface AdminRepository {
     suspend fun getWechatSyncStatus(accessToken: String): List<WechatSyncSource>
     suspend fun getWechatSyncOverview(accessToken: String, cachePage: Int = 1, cachePageSize: Int = 10): WechatSyncOverview
     suspend fun getWechatCacheStatus(accessToken: String, page: Int = 1, pageSize: Int = 5): WechatCacheStatusSummary
+    suspend fun passageCandidates(accessToken: String, sourceKey: String, query: String, offset: Int): PassageCandidatePage
+    suspend fun removePassageSender(accessToken: String, username: String)
     suspend fun getWechatPassageSenders(accessToken: String): List<WechatPassageSender>
     suspend fun saveWechatPassageSender(accessToken: String, sender: WechatPassageSender)
     suspend fun correctWechatWorkOrder(accessToken: String, recordId: Long, command: WorkOrderCorrectionCommand)

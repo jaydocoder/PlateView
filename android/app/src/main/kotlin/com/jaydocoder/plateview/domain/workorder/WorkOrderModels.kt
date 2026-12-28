@@ -31,8 +31,8 @@ data class WorkOrder(
     val vehicles: List<WorkOrderVehicle> = emptyList(),
     val orderYear: Int = 0,
     val displayName: String? = null,
+    val passageSenderAlias: String? = null,
 )
-
 data class WorkOrderPerson(val rawLine: String, val name: String?, val identityNumber: String?)
 data class WorkOrderVehicle(val rawDescription: String, val rawPlate: String, val normalizedPlate: String, val vehicleType: String?)
 data class WorkOrderImage(
@@ -74,8 +74,8 @@ data class WechatMessage(
     val displayName: String,
     val plateNumbers: List<String>,
     val attachments: List<WorkOrderAttachment>,
+    val passageSenderAlias: String? = null,
 )
-
 data class WorkOrderAttachment(
     val id: Long,
     val kind: String,
@@ -140,12 +140,13 @@ interface WorkOrderRepository {
     suspend fun searchHomeRemote(accessToken: String, userId: Long, keyword: String, limit: Int): WorkOrderHomeSearchResult = searchHomeRemote(accessToken, userId, keyword)
     suspend fun getCachedWechatMessage(userId: Long, messageId: Long): WechatMessage?
     suspend fun refreshWechatMessage(accessToken: String, userId: Long, messageId: Long): WechatMessage
+    suspend fun needsCatalogRepair(userId: Long, orders: Boolean, messages: Boolean): Boolean = false
     suspend fun synchronize(
         accessToken: String,
         userId: Long,
         forceVersionCheck: Boolean = false,
-        targetWorkOrderRevision: Long? = null,
-        targetMessageRevision: Long? = null,
+        targetWorkOrderRevision: Long?,
+        targetMessageRevision: Long?,
     ): WorkOrderSyncResult
     suspend fun synchronizeAttachmentManifest(accessToken: String, userId: Long): AttachmentManifestSyncResult =
         AttachmentManifestSyncResult(refreshed = false, appliedRevision = 0)

@@ -27,6 +27,9 @@ class CatalogPagingIntegrationTest {
         fun message(id: Long) = WechatMessageDto(id, "GENERAL_MESSAGE", "sample$id", "sample", "2026-01-01T00:00:00Z", "test", "test", null, null, null, "test")
         val api = Proxy.newProxyInstance(WorkOrderApi::class.java.classLoader, arrayOf(WorkOrderApi::class.java)) { _, method, args ->
             when (method.name) {
+                "fullWorkOrderCatalog" -> {
+                    assertEquals(173886L, args[2]); WorkOrderFullCatalogDto(173886, emptyList(), null, false)
+                }
                 "messageChanges" -> {
                     val target = args[3] as Long
                     if (mode == "增量") WechatMessageChangesDto(target, target, 99, false, listOf(message(99)), listOf(CatalogTombstoneDto(1, "DELETE")))
@@ -44,7 +47,8 @@ class CatalogPagingIntegrationTest {
                             runBlocking {
                                 assertEquals(listOf(90L), repo.searchMessagesCached(7, "sample").map { it.id })
                                 assertNull(db.dao().getMessage(7, 1))
-                                assertEquals(1L, db.dao().state(7)?.messageCatalogVersion)
+                                val old = db.dao().state(7)!!
+                                assertEquals(if (old.messageNeedsRebuild) 179113L else 1L, old.messageCatalogVersion)
                                 if (mode == "撤权") repo.clearMessages(7)
                             }
                             when (mode) {
@@ -75,6 +79,22 @@ class CatalogPagingIntegrationTest {
             mode = "增量"; sync(3)
             assertEquals(listOf(99L, 2L), repo.searchMessagesCached(7, "sample").map { it.id })
             repo.clearMessages(7); mode = "初始"; sync(1)
+            val seed = db.dao().state(7)!!
+            db.dao().updateState(seed.copy(catalogVersion = 179113, messageCatalogVersion = 179113, orderNeedsRebuild = true, messageNeedsRebuild = true))
+            suspend fun repair() = repo.synchronize("fixture", 7, true, 173886, 173895)
+            mode = "断网"
+            assertEquals("合成断网", runCatching { repair() }.exceptionOrNull()?.message)
+            val partial = db.dao().state(7)!!
+            assertEquals(173886L, partial.catalogVersion); assertFalse(partial.orderNeedsRebuild)
+            assertEquals(179113L, partial.messageCatalogVersion); assertTrue(partial.messageNeedsRebuild)
+            db.close(); db = open(); repo = repository()
+            assertTrue(repo.needsCatalogRepair(7, false, true)); assertFalse(repo.needsCatalogRepair(7, true, false))
+            mode = "成功"; repair()
+            assertEquals(173895L, db.dao().state(7)?.messageCatalogVersion)
+            assertFalse(repo.needsCatalogRepair(7, true, true))
+            assertEquals(listOf(2L, 1L), repo.searchMessagesCached(7, "sample").map { it.id })
+            assertEquals("目标目录版本落后于本地", runCatching { repo.synchronize("fixture", 7, true, null, 173894) }.exceptionOrNull()?.message)
+            repo.clearMessages(7); repo.clearWorkOrders(7); mode = "初始"; sync(1)
             mode = "撤权"; assertTrue(runCatching { sync(2) }.isFailure)
             assertEquals(0L, db.dao().state(7)?.messageCatalogVersion)
             db.openHelper.readableDatabase.query("SELECT count(*) FROM wechat_message_cache").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }

@@ -503,25 +503,29 @@ private fun WechatSenderName(message: WechatMessage) {
     )
 }
 
-private fun WechatMessage.importantSender(): ImportantWechatSender? = importantSender(senderUsername, displayName)
-
-private fun WorkOrder.importantSender(): ImportantWechatSender? = importantSender(senderUsername, resolvedSenderName())
-
-private fun importantSender(senderUsername: String?, displayName: String?): ImportantWechatSender? = when {
-    senderUsername == "wxid_b0rmsm0lwqjk22" || displayName?.trim() == "孙主任" -> ImportantWechatSender.DIRECTOR
-    senderUsername == "xurujun9599" || displayName?.trim() in setOf("徐站", "徐站长") -> ImportantWechatSender.STATION_MASTER
-    senderUsername == "wxid_2493514935112" || displayName?.trim() == "三叔" -> ImportantWechatSender.UNCLE
-    else -> null
-}
-
-private enum class ImportantWechatSender(val testTagSuffix: String, val lightColor: Color, val darkColor: Color) {
-    DIRECTOR("director", Color(0xFFB26A00), Color(0xFFFFC15C)),
-    STATION_MASTER("station_master", Color(0xFF00796B), Color(0xFF5DD5C5)),
-    UNCLE("uncle", Color(0xFF285C9E), Color(0xFF8AB4F8)),
-    ;
-
+private data class ImportantWechatSender(val testTagSuffix: String, val lightColor: Color, val darkColor: Color) {
     fun color(darkTheme: Boolean): Color = if (darkTheme) darkColor else lightColor
+
+    companion object {
+        fun forAccount(username: String): ImportantWechatSender = when (username) {
+            "wxid_b0rmsm0lwqjk22" -> ImportantWechatSender("director", Color(0xFF804700), Color(0xFFFFC15C))
+            "xurujun9599" -> ImportantWechatSender("station_master", Color(0xFF005D53), Color(0xFF5DD5C5))
+            "wxid_2493514935112" -> ImportantWechatSender("uncle", Color(0xFF224D86), Color(0xFF8AB4F8))
+            else -> {
+                val seed = java.util.zip.CRC32().apply { update(username.toByteArray(Charsets.UTF_8)) }.value
+                val hue = (seed % 36000L) / 100f
+                ImportantWechatSender("dynamic_${username.hashCode()}", Color.hsl(hue, .68f, .20f), Color.hsl(hue, .75f, .76f))
+            }
+        }
+    }
 }
+
+private fun WechatMessage.importantSender() = importantSender(senderUsername, passageSenderAlias)
+
+private fun WorkOrder.importantSender() = importantSender(senderUsername, passageSenderAlias)
+
+private fun importantSender(username: String?, alias: String?) =
+    if (username.isNullOrBlank() || alias.isNullOrBlank()) null else ImportantWechatSender.forAccount(username)
 
 private fun formatWechatMessageTime(value: String): String = runCatching {
     java.time.Instant.parse(value).atZone(java.time.ZoneId.of("Asia/Shanghai"))

@@ -293,6 +293,11 @@ class NetworkAdminRepository @Inject constructor(
         )
         .toDomain()
 
+    override suspend fun passageCandidates(accessToken: String, sourceKey: String, query: String, offset: Int) =
+        api.passageCandidates(bearer(accessToken), sourceKey, query, offset)
+
+    override suspend fun removePassageSender(accessToken: String, username: String) = api.removePassageSender(bearer(accessToken), username)
+
     override suspend fun getWechatPassageSenders(accessToken: String) = api.getWechatPassageSenders(bearer(accessToken)).items.map {
         com.jaydocoder.plateview.domain.admin.WechatPassageSender(it.senderUsername, it.originalDisplayName, it.displayAlias, it.enabled)
     }

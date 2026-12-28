@@ -5,23 +5,23 @@ internal data class CatalogPage<T>(val revision: Long, val next: Long?, val more
 
 /** 每个目录单独发布。网络调用在数据库事务之外，仅保留当前页。 */
 internal suspend fun <T> syncCatalogSnapshot(
-    local: Long, target: Long, active: Long,
+    local: Long, target: Long, active: Long, repairLegacy: Boolean = false,
     changes: suspend (Long, Long) -> CatalogDelta<T>, full: suspend (Long) -> CatalogPage<T>,
     idOf: (T) -> Long, discardOthers: suspend (Long) -> Unit, cloneActive: suspend (Long) -> Unit,
     apply: suspend (Long, List<T>, List<Long>, Boolean) -> Unit,
 ): Boolean {
-    check(target >= local) { "目标目录版本落后于本地" }
+    check(target >= 0 && (repairLegacy || target >= local)) { "目标目录版本落后于本地" }
     discardOthers(active)
-    if (target == local) return false
+    if (!repairLegacy && target == local) return false
     val staging = active + 1
     var version = local
     var id = 0L
     var staged = false
     var changed = false
     while (true) {
-        val delta = changes(version, id)
-        check(delta.revision == target) { "增量目录版本发生变化" }
-        if (delta.full) {
+        val delta = if (repairLegacy) null else changes(version, id)
+        check(delta == null || delta.revision == target) { "增量目录版本发生变化" }
+        if (delta == null || delta.full) {
             if (staged) discardOthers(active)
             var cursor = 0L
             while (true) {

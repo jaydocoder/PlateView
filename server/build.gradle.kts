@@ -30,6 +30,7 @@ dependencies {
     implementation("io.ktor:ktor-server-call-logging-jvm:3.1.3")
     implementation("io.ktor:ktor-server-status-pages-jvm:3.1.3")
     implementation("io.ktor:ktor-server-partial-content-jvm:3.1.3")
+    implementation("io.ktor:ktor-server-sse-jvm:3.1.3")
     implementation("ch.qos.logback:logback-classic:1.5.18")
     implementation("net.logstash.logback:logstash-logback-encoder:8.1")
     implementation("org.mindrot:jbcrypt:0.4")

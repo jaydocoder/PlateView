@@ -169,17 +169,8 @@ internal class PostgresTestDatabase private constructor(
         }
 
         private fun destroyContainer(containerId: String) {
-            runCatching { docker("rm", "--force", containerId) }
-            runCatching {
-                // 1) 本仓库测试命名空间下的历史匿名卷（带 label）
-                val namespaced = docker("volume", "ls", "--filter", "label=$VOLUME_LABEL", "-q")
-                namespaced.lineSequence().map { it.trim() }.filter { it.isNotBlank() }
-                    .forEach { name -> runCatching { docker("volume", "rm", "--force", name) } }
-                // 2) 兜底：回收当前无主匿名卷，避免容器已被外部删除时泄漏
-                val dangling = docker("volume", "ls", "--filter", "dangling=true", "-q")
-                dangling.lineSequence().map { it.trim() }.filter { it.isNotBlank() }
-                    .forEach { name -> runCatching { docker("volume", "rm", "--force", name) } }
-            }
+            // 仅清理本次隔离容器及其匿名卷，不扫描或删除宿主机其他卷。
+            runCatching { docker("rm", "--force", "--volumes", containerId) }
         }
 
         private fun quote(identifier: String): String = "\"${identifier.replace("\"", "\"\"")}\""

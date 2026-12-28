@@ -5,8 +5,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -62,6 +60,7 @@ class MainActivity : ComponentActivity() {
         val manager = getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                appSessionViewModel.setNetworkAvailable(true)
                 if (networkWasLost) {
                     networkWasLost = false
                     appSessionViewModel.onNetworkAvailable()
@@ -70,15 +69,11 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun onLost(network: Network) {
+                appSessionViewModel.setNetworkAvailable(false)
                 networkWasLost = true
             }
         }
-        manager.registerNetworkCallback(
-            NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build(),
-            callback,
-        )
+        manager.registerDefaultNetworkCallback(callback)
         networkCallback = callback
     }
 
@@ -86,6 +81,7 @@ class MainActivity : ComponentActivity() {
         val callback = networkCallback ?: return
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
         networkCallback = null
+        appSessionViewModel.setNetworkAvailable(false)
     }
 
     private fun installUpdate(apkFile: File) {

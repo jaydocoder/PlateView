@@ -1,5 +1,8 @@
 package com.jaydocoder.plateview.feature.admin
 
+import com.jaydocoder.plateview.domain.admin.PassageCandidate
+import com.jaydocoder.plateview.domain.admin.PassageCandidatePage
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -151,6 +154,7 @@ private val auditTimeFormatter: DateTimeFormatter = DateTimeFormatter
 @Composable
 fun AdminWorkspaceRoute(
     onNavigateUp: () -> Unit,
+    onNavigateHome: () -> Unit,
     onOpenUpdate: (() -> Unit)? = null,
     onOpenSchedulePlanner: () -> Unit = {},
     viewModel: AdminWorkspaceViewModel = hiltViewModel(),
@@ -167,6 +171,7 @@ fun AdminWorkspaceRoute(
     AdminWorkspaceScreen(
         uiState = uiState,
         onNavigateUp = onNavigateUp,
+        onNavigateHome = onNavigateHome,
         onTabSelected = viewModel::selectTab,
         onRefresh = viewModel::refresh,
         onVehicleSearchQueryChanged = viewModel::updateVehicleSearchQuery,
@@ -229,6 +234,9 @@ fun AdminWorkspaceRoute(
         onCloseWechatAttachment = viewModel::closeWechatAttachment,
         onSearchWechatWorkOrders = viewModel::searchWechatWorkOrders,
         onSaveWechatPassageSender = viewModel::saveWechatPassageSender,
+        loadPassageCandidates = viewModel::passageCandidates,
+        onAddPassageSenders = viewModel::addPassageSenders,
+        onRemovePassageSender = viewModel::removePassageSender,
         onWechatCachePageChanged = viewModel::loadWechatCachePage,
         onWechatCachePageSizeChanged = viewModel::updateWechatCachePageSize,
         onWechatCachePageJump = viewModel::jumpToWechatCachePage,
@@ -242,6 +250,7 @@ fun AdminWorkspaceRoute(
 fun AdminWorkspaceScreen(
     uiState: AdminUiState,
     onNavigateUp: () -> Unit,
+    onNavigateHome: () -> Unit = onNavigateUp,
     onTabSelected: (AdminTab) -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
@@ -308,6 +317,9 @@ fun AdminWorkspaceScreen(
     onCloseWechatAttachment: () -> Unit = {},
     onSearchWechatWorkOrders: (Long, String) -> Unit = { _, _ -> },
     onSaveWechatPassageSender: (com.jaydocoder.plateview.domain.admin.WechatPassageSender) -> Unit = {},
+    loadPassageCandidates: LoadPassageCandidates = { _, _, _ -> PassageCandidatePage(emptyList(), false) },
+    onAddPassageSenders: (List<PassageCandidate>) -> Unit = {},
+    onRemovePassageSender: (String) -> Unit = {},
     onWechatCachePageChanged: (Int) -> Unit = {},
     onWechatCachePageSizeChanged: (Int) -> Unit = {},
     onWechatCachePageJump: (Int) -> Unit = {},
@@ -347,7 +359,7 @@ fun AdminWorkspaceScreen(
                 modifier = Modifier.testTag("admin_top_bar"),
                 title = { Text("管理员工作台", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = returnToPrevious) {
+                    IconButton(onClick = onNavigateHome) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回车辆查询")
                     }
                 },
@@ -509,6 +521,9 @@ fun AdminWorkspaceScreen(
                                 onOpenAttachment = onOpenWechatAttachment,
                                 onSearchWorkOrders = onSearchWechatWorkOrders,
                                 onSavePassageSender = onSaveWechatPassageSender,
+                                loadPassageCandidates = loadPassageCandidates,
+                                onAddPassageSenders = onAddPassageSenders,
+                                onRemovePassageSender = onRemovePassageSender,
                                 onCachePageChanged = onWechatCachePageChanged,
                                 onCachePageSizeChanged = onWechatCachePageSizeChanged,
                                 onCachePageJump = onWechatCachePageJump,
@@ -1506,7 +1521,15 @@ private fun String.auditActionLabel(): String = when (this) {
     "SCHEDULE_TEMPLATE_CREATE" -> "创建排班模板"
     "SCHEDULE_TEMPLATE_DELETE" -> "删除排班模板"
     "SCHEDULE_TEMPLATE_UPDATE" -> "更新排班模板"
-    else -> "其他操作"
+    "CLIENT_POLICY_LIMITS_UPDATE" -> "更新首页结果数量"
+    "PERMISSION_DENIED" -> "权限校验未通过"
+    "VEHICLE_DEACTIVATE" -> "停用车辆档案"
+    "WECHAT_DATA_RESET" -> "重置微信数据"
+    "WECHAT_IMAGE_ASSOCIATE" -> "关联图片到工单"
+    "WECHAT_PASSAGE_SENDER_UPDATE" -> "更新放行发送者配置"
+    "WECHAT_REBUILD_BACKUP_VERIFY" -> "校验微信重构备份"
+    "WECHAT_REBUILD_PREVIEW" -> "预览微信重构范围"
+    else -> "未识别操作 · $this"
 }
 
 private fun String.auditTargetLabel(): String = when (this) {
@@ -2807,7 +2830,7 @@ private fun DataAccessPane(
         item {
             AdminPaneHeading(
                 title = "数据访问控制",
-                description = "统一控制搜索数量、后台地址和更新下载地址",
+                description = "搜索、服务与更新",
                 metric = "策略版本 ${editor.revision}",
                 icon = Icons.Outlined.Security,
             )
@@ -2815,11 +2838,11 @@ private fun DataAccessPane(
         item {
             GlassSurface(modifier = Modifier.fillMaxWidth(), elevated = true) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("数据库备份恢复", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("仅显示最近三个已校验备份。恢复会覆盖当前数据库微信相关数据，操作前请确认当前重构任务已结束。", style = MaterialTheme.typography.bodySmall)
+                    Text("备份恢复", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     if (backups.isEmpty()) {
                         Text("暂无可恢复备份", style = MaterialTheme.typography.bodySmall)
                     } else {
+                        Text("最近 3 份已校验备份。恢复将覆盖微信数据，请先结束重构。", style = MaterialTheme.typography.bodySmall)
                         backups.forEach { backup ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
@@ -2837,7 +2860,7 @@ private fun DataAccessPane(
             GlassSurface(modifier = Modifier.fillMaxWidth(), elevated = true) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("首页结果数量", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("范围 0 至 50；0 表示普通账号禁止访问，admin 回退为 8 条。", style = MaterialTheme.typography.bodySmall)
+                    Text("每类 0–50 条。设为 0 时，仅主管理员仍可见 8 条。", style = MaterialTheme.typography.bodySmall)
                     PolicyNumberField("匹配车辆", editor.vehicleResultLimit) { value -> onChanged { it.copy(vehicleResultLimit = value) } }
                     PolicyNumberField("微信车单", editor.workOrderResultLimit) { value -> onChanged { it.copy(workOrderResultLimit = value) } }
                     PolicyNumberField("微信聊天记录", editor.wechatMessageResultLimit) { value -> onChanged { it.copy(wechatMessageResultLimit = value) } }
@@ -2850,7 +2873,7 @@ private fun DataAccessPane(
                         if (limitsSaving) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
-                            Text("保存首页结果数量")
+                            Text("保存数量")
                         }
                     }
                 }
@@ -2858,7 +2881,7 @@ private fun DataAccessPane(
         }
         item {
             EndpointPolicyCard(
-                title = "后台服务地址",
+                title = "后台接口地址",
                 value = editor.apiBaseUrl,
                 previous = editor.previousApiBaseUrl,
                 testMessage = apiTestMessage,
@@ -2871,7 +2894,7 @@ private fun DataAccessPane(
         }
         item {
             EndpointPolicyCard(
-                title = "APK 更新服务地址",
+                title = "应用更新地址",
                 value = editor.updateBaseUrl,
                 previous = editor.previousUpdateBaseUrl,
                 testMessage = updateTestMessage,
@@ -2883,24 +2906,25 @@ private fun DataAccessPane(
             )
         }
         item {
-            Text("客户端领取：${editor.appliedClientCount}/${editor.clientCount} · 更新时间 ${editor.updatedAt}", style = MaterialTheme.typography.bodySmall)
-            Text("最近确认：${editor.lastConfirmedAt?.let(::formatAuditTime) ?: "尚无客户端确认"}", style = MaterialTheme.typography.bodySmall)
+            Text("已确认配置 ${editor.appliedClientCount} / ${editor.clientCount} 台", style = MaterialTheme.typography.bodySmall)
+            Text("配置更新于 ${formatPolicyTime(editor.updatedAt)}", style = MaterialTheme.typography.bodySmall)
+            Text(editor.lastConfirmedAt?.let { "最近确认于 ${formatPolicyTime(it)}" } ?: "暂无客户端确认", style = MaterialTheme.typography.bodySmall)
         }
         item {
             GlassSurface(modifier = Modifier.fillMaxWidth(), elevated = true) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("微信同步数据重构", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(rebuild?.let { "状态：${it.status}，批次：${it.runId}" } ?: "尚未创建重构批次", style = MaterialTheme.typography.bodySmall)
+                    Text("微信数据重构", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(rebuild?.let { "${rebuildStatusLabel(it.status)} · 批次 ${it.runId}" } ?: "暂无重构任务", style = MaterialTheme.typography.bodySmall)
                     rebuild?.lastError?.let { Text("错误：$it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onPreviewRebuild) { Text("预览重构范围") }
+                        OutlinedButton(onClick = onPreviewRebuild) { Text("查看重构范围") }
                         Button(onClick = onRequestRebuild, enabled = rebuild?.status == "PREVIEW" || rebuild?.status == "LOCKED") { Text("开始重构") }
                     }
                     if (rebuild != null) {
                         if (rebuild.status == "PREVIEW" || rebuild.status == "BACKUP_VERIFYING") {
-                            Text("开始重构后服务器会自动备份并校验，校验失败时不会清理数据。", style = MaterialTheme.typography.bodySmall)
+                            Text("重构前自动备份并校验，校验通过后才会清理数据。", style = MaterialTheme.typography.bodySmall)
                         }
-                        Text("待删除记录：${rebuild.previewReport.values.sum()}；已删除：${rebuild.deletedCounts.values.sum()}", style = MaterialTheme.typography.bodySmall)
+                        Text("待清理 ${rebuild.previewReport.values.sum()} 条 · 已清理 ${rebuild.deletedCounts.values.sum()} 条", style = MaterialTheme.typography.bodySmall)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2922,6 +2946,23 @@ private fun DataAccessPane(
             }
         }
     }
+}
+
+private fun formatPolicyTime(value: String): String = formatAuditTime(
+    value.replace(' ', 'T').replace(Regex("([+-]\\d{2})$"), "$1:00"),
+)
+
+private fun rebuildStatusLabel(status: String): String = when (status) {
+    "PREVIEW" -> "等待开始"
+    "BACKUP_VERIFYING" -> "备份校验中"
+    "LOCKED" -> "准备就绪"
+    "CLEANING" -> "清理中"
+    "REBUILDING" -> "重构中"
+    "VERIFYING" -> "验证中"
+    "COMPLETED" -> "已完成"
+    "CANCELLED" -> "已取消"
+    "FAILED" -> "重构失败"
+    else -> status
 }
 
 @Composable
@@ -2958,7 +2999,7 @@ private fun EndpointPolicyCard(
                 singleLine = true,
                 shape = RoundedCornerShape(PlateViewDimensions.cornerExtraLarge),
             )
-            previous?.let { Text("上一可用地址：$it", style = MaterialTheme.typography.bodySmall) }
+            previous?.let { Text("上次可用地址\n$it", style = MaterialTheme.typography.bodySmall) }
             testMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onTest, enabled = !isSaving) { Text("测试连接") }
@@ -2975,7 +3016,7 @@ private fun EndpointPolicyCard(
 }
 
 private fun actionForEndpoint(title: String): PolicySavingAction =
-    if (title == "后台服务地址") PolicySavingAction.API_ENDPOINT else PolicySavingAction.UPDATE_ENDPOINT
+    if (title == "后台接口地址") PolicySavingAction.API_ENDPOINT else PolicySavingAction.UPDATE_ENDPOINT
 
 @Composable
 private fun WechatSyncPane(
@@ -2999,10 +3040,23 @@ private fun WechatSyncPane(
     onOpenAttachment: (WechatSyncIssue) -> Unit,
     onSearchWorkOrders: (Long, String) -> Unit,
     onSavePassageSender: (com.jaydocoder.plateview.domain.admin.WechatPassageSender) -> Unit,
+    loadPassageCandidates: LoadPassageCandidates,
+    onAddPassageSenders: (List<PassageCandidate>) -> Unit,
+    onRemovePassageSender: (String) -> Unit,
     onCachePageChanged: (Int) -> Unit,
     onCachePageSizeChanged: (Int) -> Unit,
     onCachePageJump: (Int) -> Unit,
 ) {
+    var picking by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var removing by remember { androidx.compose.runtime.mutableStateOf<com.jaydocoder.plateview.domain.admin.WechatPassageSender?>(null) }
+    if (picking) PassageSenderPicker(items, senders.map { it.senderUsername }.toSet(), loadPassageCandidates,
+        onAdd = { picking = false; onAddPassageSenders(it) }, onDismiss = { picking = false })
+    removing?.let { sender ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { removing = null }, title = { Text("移出放行名单？") },
+            text = { Text("移除「${sender.displayAlias}」后，所有已接入群都将停止按放行者识别此账号。不会移出微信群，也不会删除原始聊天记录。") },
+            confirmButton = { TextButton(onClick = { removing = null; onRemovePassageSender(sender.senderUsername) }) { Text("确认移出") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("取消") } })
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("admin_wechat_sync_page"),
         contentPadding = PaddingValues(PlateViewDimensions.pageHorizontal),
@@ -3073,7 +3127,8 @@ private fun WechatSyncPane(
         if (items.isEmpty()) item { Text("采集电脑尚未上报同步状态", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         item {
             Text("放行发送者", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("使用稳定微信账号识别业务放行消息，并配置应用内显示称呼。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("放行名单对所有已接入的群生效。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = { picking = true }, enabled = !isSaving) { Text("从群里添加") }
         }
         items(senders, key = { it.senderUsername }) { sender ->
             var alias by rememberSaveable(sender.senderUsername, sender.displayAlias) { androidx.compose.runtime.mutableStateOf(sender.displayAlias) }
@@ -3086,8 +3141,12 @@ private fun WechatSyncPane(
                         androidx.compose.material3.Switch(
                             checked = sender.enabled,
                             onCheckedChange = { onSavePassageSender(sender.copy(displayAlias = alias.trim().ifEmpty { sender.displayAlias }, enabled = it)) },
+                            enabled = !isSaving,
                         )
                         Text(if (sender.enabled) "已启用通行语义识别" else "已停用通行语义识别", Modifier.padding(start = 8.dp).weight(1f))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { removing = sender }, enabled = !isSaving) { Text("移出名单", color = MaterialTheme.colorScheme.error) }
                         Button(onClick = { onSavePassageSender(sender.copy(displayAlias = alias.trim())) }, enabled = !isSaving && alias.isNotBlank()) { Text("保存") }
                     }
                 }

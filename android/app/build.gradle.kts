@@ -40,8 +40,8 @@ android {
         applicationId = "com.jaydocoder.plateview"
         minSdk = 31
         targetSdk = 37
-        versionCode = 41
-        versionName = "0.3.37"
+        versionCode = 42
+        versionName = "0.3.38"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val apiBaseUrl = providers.gradleProperty("plateviewApiBaseUrl")
             .orElse(
@@ -53,6 +53,9 @@ android {
             )
             .get()
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        val syncMode = providers.gradleProperty("catalogSyncMode").orElse("legacy").get()
+        require(syncMode in setOf("legacy", "poll", "dual")) { "目录同步模式无效" }
+        buildConfigField("String", "CATALOG_SYNC_MODE", "\"$syncMode\"")
         val sentryDsn = providers.gradleProperty("plateviewSentryDsn").orElse("").get()
         val sentryEnvironment = providers.gradleProperty("plateviewSentryEnvironment")
             .orElse("production")
@@ -162,6 +165,7 @@ dependencies {
     implementation(libs.retrofit.converter.gson)
     implementation(libs.okhttp)
     implementation(libs.okhttp.logging)
+    implementation(libs.okhttp.sse)
     implementation(libs.coil.compose)
     implementation(libs.sentry.android) {
         exclude(group = "io.sentry", module = "sentry-android-replay")

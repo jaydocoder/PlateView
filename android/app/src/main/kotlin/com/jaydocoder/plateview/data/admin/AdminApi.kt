@@ -237,6 +237,13 @@ interface AdminApi {
         @Query("keyword") keyword: String,
     ): AdminWorkOrderSearchResponseDto
 
+    @GET("admin/wechat-sync/passage-sender-candidates")
+    suspend fun passageCandidates(@Header("Authorization") authorization: String, @Query("sourceKey") sourceKey: String,
+        @Query("query") query: String, @Query("offset") offset: Int, @Query("limit") limit: Int = 40): com.jaydocoder.plateview.domain.admin.PassageCandidatePage
+
+    @DELETE("admin/wechat-sync/passage-senders/{senderUsername}")
+    suspend fun removePassageSender(@Header("Authorization") authorization: String, @Path("senderUsername") username: String)
+
     @GET("admin/wechat-sync/passage-senders")
     suspend fun getWechatPassageSenders(@Header("Authorization") authorization: String): WechatPassageSendersResponseDto
 

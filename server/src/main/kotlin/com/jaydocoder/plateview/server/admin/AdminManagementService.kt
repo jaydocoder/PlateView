@@ -181,10 +181,10 @@ internal class AdminManagementService(
                     .values(
                         command.plateNumber.trim(), normalizePlate(command.plateNumber), command.category.name,
                         command.vehicleType.trimToNull(), AdminVehicleStatus.ACTIVE.name,
-                        Json.encodeToString(JsonObject.serializer(), command.attributes), actorId, actorId,
+                        org.jooq.JSONB.valueOf(command.attributes.toString()), actorId, actorId,
                     )
-                    .returning(DSL.field("id"))
-                    .fetchOne(0, Long::class.java)
+                    .returningResult(VEHICLES.ID)
+                    .fetchOne(VEHICLES.ID)
                     ?: error("创建车辆后未返回标识")
                 upsertProfiles(connection, vehicleId, command, actorId)
                 vehicleId
@@ -214,7 +214,7 @@ internal class AdminManagementService(
                     .set(DSL.field("normalized_plate"), normalizePlate(command.plateNumber))
                     .set(DSL.field("category"), command.category.name)
                     .set(DSL.field("vehicle_type"), command.vehicleType.trimToNull())
-                    .set(DSL.field("attributes"), Json.encodeToString(JsonObject.serializer(), command.attributes))
+                    .set(VEHICLES.ATTRIBUTES, org.jooq.JSONB.valueOf(command.attributes.toString()))
                     .set(DSL.field("version", Int::class.java), DSL.field("version", Int::class.java).add(1))
                     .set(DSL.field("updated_by"), actorId)
                     .where(DSL.field("id").eq(vehicleId))
