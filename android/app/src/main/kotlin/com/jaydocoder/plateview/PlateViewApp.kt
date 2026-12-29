@@ -46,6 +46,7 @@ fun PlateViewApp(
                     username = session.username,
                     role = session.role,
                     scheduleEnabled = session.scheduleEnabled,
+                    douyinDockEnabled = session.douyinDockEnabled,
                     onLogout = viewModel::logout,
                     onOpenUpdate = updateState.update?.let { updateViewModel::openUpdateDialog },
                     onCheckForUpdate = updateViewModel::checkForUpdateFromUser,

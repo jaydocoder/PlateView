@@ -720,6 +720,7 @@ class AdminWorkspaceViewModel @Inject constructor(
                         password = editor.password.takeIf { editor.canEditProfile && it.isNotBlank() },
                         realName = editor.realName.trim().takeIf { editor.canEditProfile && it != editor.originalRealName },
                         scheduleAccessEnabled = editor.scheduleAccessEnabled.takeIf { editor.canEditProfile && it != editor.originalScheduleAccessEnabled },
+                        douyinDockEnabled = editor.douyinDockEnabled.takeIf { editor.canEditProfile && it != editor.originalDouyinDockEnabled },
                         updatePolicy = editor.updatePolicy.takeIf { editor.canEditProfile && it != editor.originalUpdatePolicy },
                         otherLongTermAccessEnabled = editor.otherLongTermAccessEnabled.takeIf { editor.canEditProfile && it != editor.originalOtherLongTermAccessEnabled },
                         residentRemarksAccessEnabled = editor.residentRemarksAccessEnabled.takeIf { editor.canEditProfile && it != editor.originalResidentRemarksAccessEnabled },

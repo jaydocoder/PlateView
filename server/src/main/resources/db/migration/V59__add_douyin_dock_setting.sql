@@ -1,0 +1,1 @@
+ALTER TABLE users ADD COLUMN douyin_dock_enabled BOOLEAN NOT NULL DEFAULT FALSE;

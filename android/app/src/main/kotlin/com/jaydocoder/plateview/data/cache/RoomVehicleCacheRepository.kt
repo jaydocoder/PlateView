@@ -8,6 +8,9 @@ import com.jaydocoder.plateview.domain.vehicle.VehicleCacheRepository
 import com.jaydocoder.plateview.domain.vehicle.VehicleCandidate
 import com.jaydocoder.plateview.domain.vehicle.VehicleDetail
 import com.jaydocoder.plateview.domain.vehicle.VehicleRepository
+import com.jaydocoder.plateview.domain.vehicle.vehicleDataRevision
+import com.jaydocoder.plateview.domain.vehicle.vehicleScopeBits
+import com.jaydocoder.plateview.domain.vehicle.vehicleScopeLost
 import com.jaydocoder.plateview.domain.vehicle.withCategorySafeProfiles
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -29,6 +32,16 @@ class RoomVehicleCacheRepository @Inject constructor(
     override suspend fun search(userId: Long, normalizedKeyword: String, limit: Int): List<VehicleCandidate> =
         searchIndex.search(userId, normalizedKeyword, limit)
 
+    override suspend fun invalidateRestrictedSnapshot(userId: Long, targetRevision: Long) {
+        synchronizationMutex(userId).withLock {
+            val current = dao.getCatalogState(userId) ?: return@withLock
+            if (vehicleScopeLost(current.catalogVersion, targetRevision)) dao.clearSnapshot(userId)
+        }
+    }
+
+    override suspend fun hasSnapshotAtRevision(userId: Long, revision: Long): Boolean =
+        dao.getCatalogState(userId)?.catalogVersion == revision
+
     override suspend fun synchronizeCatalog(
         accessToken: String,
         userId: Long,
@@ -36,18 +49,27 @@ class RoomVehicleCacheRepository @Inject constructor(
         targetRevision: Long?,
     ): CatalogSyncResult = synchronizationMutex(userId).withLock {
         val now = System.currentTimeMillis()
-        val current = dao.getCatalogState(userId)
+        var current = dao.getCatalogState(userId)
         if (!forceVersionCheck && current != null && now - current.checkedAtEpochMillis < VERSION_CHECK_INTERVAL_MILLIS) {
             return@withLock CatalogSyncResult(refreshed = false, appliedRevision = current.catalogVersion)
         }
 
         val remoteVersion = targetRevision ?: vehicleRepository.getCatalogVersion(accessToken)
+        require(remoteVersion >= 0) { "车辆目录不可访问" }
+        val previousVersion = current?.catalogVersion
+        if (previousVersion != null && vehicleScopeLost(previousVersion, remoteVersion)) {
+            dao.clearSnapshot(userId)
+            current = null
+        }
+        check(previousVersion == null || previousVersion.vehicleDataRevision() <= remoteVersion.vehicleDataRevision()) {
+            "SERVER_REVISION_ROLLBACK"
+        }
         if (current?.catalogVersion == remoteVersion) {
             dao.upsertCatalogState(current.copy(checkedAtEpochMillis = now))
             return@withLock CatalogSyncResult(refreshed = false, appliedRevision = remoteVersion)
         }
 
-        if (current != null && current.catalogVersion > 0 && current.catalogVersion % 4L == remoteVersion % 4L) {
+        if (current != null && current.catalogVersion > 0 && current.catalogVersion.vehicleScopeBits() == remoteVersion.vehicleScopeBits()) {
             var afterRevision = current.catalogVersion
             var afterId = 0L
             val upserts = mutableListOf<VehicleSnapshotCacheEntity>()
@@ -129,7 +151,7 @@ class RoomVehicleCacheRepository @Inject constructor(
     }
 
     override suspend fun clearSnapshot(userId: Long) {
-        dao.clearSnapshot(userId)
+        synchronizationMutex(userId).withLock { dao.clearSnapshot(userId) }
     }
 
     private suspend fun synchronizationMutex(userId: Long): Mutex = synchronizationMutexGuard.withLock {

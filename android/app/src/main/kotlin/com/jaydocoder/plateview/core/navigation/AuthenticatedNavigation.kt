@@ -63,6 +63,7 @@ fun AuthenticatedNavigation(
     username: String,
     role: String,
     scheduleEnabled: Boolean,
+    douyinDockEnabled: Boolean = false,
     onLogout: () -> Unit,
     onOpenUpdate: (() -> Unit)? = null,
     onCheckForUpdate: () -> Unit = {},
@@ -126,7 +127,7 @@ fun AuthenticatedNavigation(
                 ) {
                     BottomNavigationItem("首页", Icons.Outlined.Home, destination?.hasRoute<SearchDestination>() == true, navigateToHome)
                     if (scheduleEnabled) BottomNavigationItem("排班", Icons.Outlined.CalendarMonth, destination?.hasRoute<ScheduleDestination>() == true) { navController.navigate(ScheduleDestination) { launchSingleTop = true } }
-                    DockAppShortcuts()
+                    DockAppShortcuts(douyinDockEnabled)
                     BottomNavigationItem("我的", Icons.Outlined.Person, destination?.hasRoute<ProfileDestination>() == true) { navController.navigate(ProfileDestination) { launchSingleTop = true } }
                 }
             }

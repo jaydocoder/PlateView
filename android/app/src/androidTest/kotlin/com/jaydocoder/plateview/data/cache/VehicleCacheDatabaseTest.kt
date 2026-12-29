@@ -5,13 +5,22 @@ import androidx.room.testing.MigrationTestHelper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import com.jaydocoder.plateview.domain.vehicle.VehicleCandidate
+import com.jaydocoder.plateview.domain.vehicle.VehicleCatalogChangePage
+import com.jaydocoder.plateview.domain.vehicle.VehicleCatalogPage
+import com.jaydocoder.plateview.domain.vehicle.VehicleDetail
+import com.jaydocoder.plateview.domain.vehicle.VehicleFullCatalogPage
+import com.jaydocoder.plateview.domain.vehicle.VehicleRepository
 import net.sqlcipher.database.SQLiteDatabase
 import net.sqlcipher.database.SupportFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -259,6 +268,116 @@ class VehicleCacheDatabaseTest {
         android.util.Log.i("PlateViewSearchBench", "vehicles=10000 runs=31 legacyP50us=${old.sorted()[15]} legacyP95us=${old.sorted()[29]} optimizedP50us=${optimized.sorted()[15]} optimizedP95us=${optimized.sorted()[29]}")
         Unit
     }
+
+    @Test
+    fun 撤权后旧快照不可读且重建后保留其他五类() = runBlocking {
+        val dao = database.vehicleCacheDao()
+        val categories = listOf("RESIDENT", "SCENIC_UNIT", "SCENIC_ENTERPRISE", "CADRE", "KANAS_TOURISM_DEVELOPMENT", "OTHER_LONG_TERM")
+        val vehicles = categories.mapIndexed { index, category ->
+            val plate = "新A1234$index"
+            VehicleDetail(index + 1L, plate, plate, category, category, null, "ACTIVE", emptyList(), null, null)
+        }
+        var fail = false
+        val remote = object : VehicleRepository {
+            override suspend fun getFullCatalog(accessToken: String, version: Long, limit: Int, offset: Int): VehicleFullCatalogPage {
+                if (fail) throw java.io.IOException("合成网络故障")
+                val visible = if (version == 402L) vehicles else vehicles.dropLast(1)
+                return VehicleFullCatalogPage(version, visible.size, visible)
+            }
+            override suspend fun search(accessToken: String, keyword: String): List<VehicleCandidate> = error("不应请求在线搜索")
+            override suspend fun getVehicle(accessToken: String, vehicleId: Long): VehicleDetail = error("不应请求在线详情")
+            override suspend fun getCatalogVersion(accessToken: String): Long = error("测试直接提供目标版本")
+            override suspend fun getCatalog(accessToken: String, limit: Int, offset: Int): VehicleCatalogPage = error("应使用全量分页")
+            override suspend fun getCatalogChanges(accessToken: String, afterRevision: Long, afterId: Long, targetRevision: Long, limit: Int): VehicleCatalogChangePage = error("变更权限应全量重建")
+        }
+        val repository = RoomVehicleCacheRepository(dao, remote, VehicleSearchIndex(database))
+        repository.synchronizeCatalog("测试", userId, true, 402)
+        assertEquals(6L, repository.getDetail(userId, 6)?.vehicle?.id)
+        fail = true
+        val failed = runCatching { repository.synchronizeCatalog("测试", userId, true, 400) }
+        assertTrue(failed.exceptionOrNull() is java.io.IOException)
+        assertNull(repository.getDetail(userId, 6))
+        assertTrue(repository.search(userId, "A1234").isEmpty())
+        fail = false
+        repository.synchronizeCatalog("测试", userId, true, 400)
+        assertEquals((1L..5L).toSet(), repository.search(userId, "A1234").map { it.id }.toSet())
+        assertNull(repository.getDetail(userId, 6))
+        assertEquals(402L, repository.synchronizeCatalog("测试", userId, true, 402).appliedRevision)
+        assertEquals(6L, repository.getDetail(userId, 6)?.vehicle?.id)
+    }
+
+    @Test
+    fun 账号清理指令删除旧快照和历史并回执且同版本不重复清理() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val root = java.io.File(context.cacheDir, "reset-fixture-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val isolated = object : android.content.ContextWrapper(context) {
+            override fun getCacheDir() = root
+            override fun getFilesDir() = root
+        }
+        val account = java.util.UUID.randomUUID().toString()
+        val target = java.util.concurrent.ThreadLocalRandom.current().nextLong(1_000_000, Long.MAX_VALUE)
+        val dao = database.vehicleCacheDao()
+        val historyDb = Room.inMemoryDatabaseBuilder(context, com.jaydocoder.plateview.data.history.SearchHistoryDatabase::class.java).build()
+        val history = com.jaydocoder.plateview.data.history.RoomSearchHistoryRepository(historyDb.searchHistoryDao())
+        val workDb = Room.inMemoryDatabaseBuilder(context, com.jaydocoder.plateview.data.workorder.WorkOrderCacheDatabase::class.java)
+            .openHelperFactory(SupportFactory(java.util.UUID.randomUUID().toString().toByteArray())).build()
+        val workApi = fixtureProxy<com.jaydocoder.plateview.data.workorder.WorkOrderApi> { method, _ -> error(method) }
+        val policy = com.jaydocoder.plateview.data.network.ClientRuntimePolicyRepository(context)
+        val work = com.jaydocoder.plateview.data.workorder.RoomWorkOrderRepository(
+            workApi, workDb.dao(), com.jaydocoder.plateview.data.workorder.WorkOrderSearchIndex(workDb), policy,
+            com.jaydocoder.plateview.data.workorder.WechatAttachmentCacheRepository(isolated),
+        )
+        val fresh = VehicleDetail(2, "新A12346", "新A12346", "RESIDENT", "村民车辆", null, "ACTIVE", emptyList(), null, null)
+        val remote = fixtureProxy<VehicleRepository> { method, _ ->
+            when (method) {
+                "getCatalogVersion" -> 400L
+                "getFullCatalog" -> VehicleFullCatalogPage(400, 1, listOf(fresh))
+                else -> error(method)
+            }
+        }
+        val repository = RoomVehicleCacheRepository(dao, remote, VehicleSearchIndex(database))
+        val replies = mutableListOf<Long>()
+        val api = fixtureProxy<com.jaydocoder.plateview.data.network.ClientPolicyApi> { method, args ->
+            check(method == "acknowledge")
+            replies += (args[1] as com.jaydocoder.plateview.data.network.ClientPolicyAckRequest).appliedCacheResetRevision
+            Unit
+        }
+        val coordinator = com.jaydocoder.plateview.feature.auth.ClientRuntimeCoordinator(
+            isolated, policy, api, repository, work, history,
+            com.jaydocoder.plateview.feature.update.DataStoreUpdatePromptStateRepository(context),
+            VehicleCacheSyncScheduler(context), com.jaydocoder.plateview.data.workorder.WechatAttachmentCacheSyncScheduler(context),
+        )
+        val session = com.jaydocoder.plateview.feature.auth.AuthSession("fixture", "fixture", account, "USER", target)
+        val instruction = com.jaydocoder.plateview.data.network.ClientRuntimePolicy(cacheResetRevision = 1)
+        try {
+            dao.insertSnapshots(listOf(snapshot(11, 1, "新A12345", ownerUserId = target), snapshot(12, 3, "新B12345")))
+            dao.promoteGeneration(target, 11, 400, 100, 100)
+            dao.promoteGeneration(userId, 12, 400, 100, 100)
+            val candidate = VehicleCandidate(1, "新A12345", "RESIDENT", "村民车辆")
+            history.save(account, candidate)
+            val temporary = java.io.File(root, "fixture.tmp").apply { writeText("合成缓存") }
+            assertEquals(listOf(1L), repository.search(target, "A1234").map { it.id })
+            coordinator.apply(session, instruction)
+            assertEquals(listOf(2L), repository.search(target, "A1234").map { it.id })
+            assertEquals(3L, dao.getDetail(userId, 3)?.vehicleId)
+            assertTrue(history.observe(account).first().isEmpty())
+            assertTrue(!temporary.exists())
+            assertEquals(listOf(1L), replies)
+            history.save(account, candidate)
+            coordinator.apply(session, instruction)
+            assertEquals(1, history.observe(account).first().size)
+            assertEquals(listOf(1L, 1L), replies)
+        } finally {
+            workDb.close()
+            historyDb.close()
+            root.deleteRecursively()
+        }
+    }
+
+    private inline fun <reified T> fixtureProxy(crossinline invoke: (String, Array<out Any?>) -> Any?): T =
+        java.lang.reflect.Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
+            invoke(method.name, args ?: emptyArray())
+        } as T
 
     private fun snapshot(
         generation: Long,

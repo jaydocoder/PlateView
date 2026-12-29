@@ -163,7 +163,7 @@ class NetworkAdminRepository @Inject constructor(
             bearer(accessToken),
             version,
             userId,
-            AdminUserUpdateRequestDto(command.role, command.status, command.username, command.password, command.realName, command.scheduleAccessEnabled, command.updatePolicy?.name, command.otherLongTermAccessEnabled, command.residentRemarksAccessEnabled, command.wechatWorkOrderAccessEnabled),
+            AdminUserUpdateRequestDto(command.role, command.status, command.username, command.password, command.realName, command.scheduleAccessEnabled, command.updatePolicy?.name, command.otherLongTermAccessEnabled, command.residentRemarksAccessEnabled, command.wechatWorkOrderAccessEnabled, douyinDockEnabled = command.douyinDockEnabled),
         )
         .toDomain()
 
@@ -439,6 +439,7 @@ private fun AdminUserDto.toDomain(): ManagedUser = ManagedUser(
     hasAvatar = hasAvatar,
     realName = realName,
     scheduleAccessEnabled = scheduleAccessEnabled,
+    douyinDockEnabled = douyinDockEnabled,
     updatePolicy = runCatching { UserUpdatePolicy.valueOf(updatePolicy) }.getOrDefault(UserUpdatePolicy.OPTIONAL),
     otherLongTermAccessEnabled = otherLongTermAccessEnabled,
     residentRemarksAccessEnabled = residentRemarksAccessEnabled,

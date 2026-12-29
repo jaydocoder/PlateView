@@ -21,6 +21,13 @@ class DockAppShortcutsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun 默认隐藏抖音但保留微信() {
+        compose.setContent { PlateViewTheme { GlassNavigationBar { DockAppShortcuts() } } }
+        compose.onNodeWithTag("glass_navigation_item_抖音").assertDoesNotExist()
+        compose.onNodeWithTag("glass_navigation_item_微信").assertIsDisplayed()
+    }
+
+    @Test
     fun 未安装时分别提示且保留当前底栏选中项() {
         val apps = listOf("抖音" to "com.ss.android.ugc.aweme", "微信" to "com.tencent.mm")
         assumeTrue(apps.none { (_, name) ->
@@ -35,7 +42,7 @@ class DockAppShortcutsTest {
             PlateViewTheme {
                 GlassNavigationBar {
                     GlassNavigationItem("首页", Icons.Outlined.Home, selected = true) {}
-                    DockAppShortcuts()
+                    DockAppShortcuts(douyinDockEnabled = true)
                 }
             }
         }

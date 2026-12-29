@@ -342,6 +342,20 @@ public class UsersRecord extends UpdatableRecordImpl<UsersRecord> {
         return (Long) get(22);
     }
 
+    /**
+     * Setter for <code>public.users.douyin_dock_enabled</code>.
+     */
+    public void setDouyinDockEnabled(Boolean value) {
+        set(23, value);
+    }
+
+    /**
+     * Getter for <code>public.users.douyin_dock_enabled</code>.
+     */
+    public Boolean getDouyinDockEnabled() {
+        return (Boolean) get(23);
+    }
+
     // -------------------------------------------------------------------------
     // Primary key information
     // -------------------------------------------------------------------------
@@ -365,7 +379,7 @@ public class UsersRecord extends UpdatableRecordImpl<UsersRecord> {
     /**
      * Create a detached, initialised UsersRecord
      */
-    public UsersRecord(Long id, String username, String passwordHash, String role, String status, Integer version, OffsetDateTime createdAt, OffsetDateTime updatedAt, Long createdBy, Long updatedBy, byte[] avatarContent, String avatarContentType, Long avatarVersion, Long authVersion, String realName, Boolean scheduleAccessEnabled, String updatePolicy, Boolean otherLongTermAccessEnabled, Boolean residentRemarksAccessEnabled, Boolean wechatWorkOrderAccessEnabled, Long cacheResetRevision, OffsetDateTime cacheResetRequestedAt, Long cacheResetRequestedBy) {
+    public UsersRecord(Long id, String username, String passwordHash, String role, String status, Integer version, OffsetDateTime createdAt, OffsetDateTime updatedAt, Long createdBy, Long updatedBy, byte[] avatarContent, String avatarContentType, Long avatarVersion, Long authVersion, String realName, Boolean scheduleAccessEnabled, String updatePolicy, Boolean otherLongTermAccessEnabled, Boolean residentRemarksAccessEnabled, Boolean wechatWorkOrderAccessEnabled, Long cacheResetRevision, OffsetDateTime cacheResetRequestedAt, Long cacheResetRequestedBy, Boolean douyinDockEnabled) {
         super(Users.USERS);
 
         setId(id);
@@ -391,6 +405,7 @@ public class UsersRecord extends UpdatableRecordImpl<UsersRecord> {
         setCacheResetRevision(cacheResetRevision);
         setCacheResetRequestedAt(cacheResetRequestedAt);
         setCacheResetRequestedBy(cacheResetRequestedBy);
+        setDouyinDockEnabled(douyinDockEnabled);
         resetChangedOnNotNull();
     }
 }

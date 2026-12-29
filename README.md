@@ -2,7 +2,7 @@
 
 PlateView 是面向景区入口、巡查与车辆信息核验场景的 Android 应用及自建服务端。已登录用户可通过手动输入车牌片段，快速查询车辆归属、类别与通行信息；管理员可维护车辆档案、账号、Excel 导入批次与审计记录。
 
-当前构建版本为 `0.3.38`（`versionCode 42`，以 `android/app/build.gradle.kts` 为准）。Android 客户端最低支持 Android 12（API 31），采用 Kotlin 与 Jetpack Compose 开发；服务端采用 Kotlin、Ktor 与 PostgreSQL。
+当前构建版本为 `0.3.39`（`versionCode 43`，以 `android/app/build.gradle.kts` 为准）。Android 客户端最低支持 Android 12（API 31），采用 Kotlin 与 Jetpack Compose 开发；服务端采用 Kotlin、Ktor 与 PostgreSQL。
 
 ## 核心能力
 
@@ -18,11 +18,17 @@ PlateView 是面向景区入口、巡查与车辆信息核验场景的 Android �
 - 检测到新正式版后支持下载更新；网络中断时保留安装包断点，下次下载自动继续。
 - 管理员工作台提供车辆档案、账号、Excel 导入、发布、回滚和审计查询。
 - Android 管理员工作台的顶部箭头直达首页车辆查询；系统返回保留管理标签历史。微信车单详情的通行字段采用同行等高的两列布局，车牌单独展示。
-- Android 底栏可直接打开手机上的抖音和微信，无需进入中转页；未安装或暂时无法打开时留在当前页提示。查询统计入口位于「我的」，统计范围和权限不变。
+- Android 底栏可直接打开微信；自 `0.3.39` 起，抖音入口默认隐藏，由超级管理员按账号开启，目标账号重新登录后生效。外部应用未安装或无法打开时留在当前页提示。查询统计入口位于「我的」，统计范围和权限不变。
 - 经主管理员授权的账号可在首页按单号、车牌或微信原文查询三个工作群的车单，查看完整人员证件、来源、北京时间和关联图片；同号车单默认展示最新记录。
 - Ubuntu 微信采集器在桌面登录后后台启动，按游标补传文本和图片，并在本机生成缩略图与预览图，电脑关机期间的消息会在下次开机后追赶。
 - Excel 导入采用预览、行级处置、确认发布与可追溯回滚流程，支持特殊后缀车牌。新增、更新、恢复和待失效记录只要尚未确认处置，都会显示冰湖绿色提示点并排在已处理记录之前；确认或跳过后提示点消失。
 - Android 使用森林冰湖绿主题，默认采用静态底色和边框，不开启实时背景采样、折射或模糊。仅已验证的 Android 16 OPPO PKM110（OP5DD7L1）在硬件加速开启、非低内存且未启用省电模式时允许实时玻璃；降级不改变功能。
+
+## 0.3.39 发布说明
+
+- 修复车辆权限变更被误判为目录版本回退的问题；权限收窄后先使旧快照失效，再按新范围同步。
+- 新增账号级底栏抖音开关，现有和新建账号默认关闭；生产部署需执行 V59 迁移。
+- 精简账号编辑的数据访问文案，保留清理客户端缓存的二次确认。
 
 ## 0.3.38 发布说明
 
@@ -113,7 +119,7 @@ docker compose --env-file .env -f compose.production.yaml up -d
 
 推送形如 `v0.3.15` 的版本标签会额外执行正式签名构建，并在 GitHub 发行版中上传 `arm64-v8a`、`armeabi-v7a` 和 `universal` 三个 APK。服务器由 `root` 一次性安装 `plateview-update-mirror.timer` 后，每五分钟主动检查 GitHub Release，分别断点续传三个架构 APK，校验 SHA-256 后原子更新服务器镜像与 `latest.json`。客户端按设备架构选择 APK，GitHub 不可用或中途下载失败时，会复用同架构未完成文件并从服务器镜像继续断点下载。
 
-本次待发布版本为 `0.3.38`（`versionCode 42`）。正式 APK 可在 [GitHub Releases](https://github.com/jaydocoder/PlateView/releases) 下载。
+本次构建版本为 `0.3.39`（`versionCode 43`）。正式 APK 发布后可在 [GitHub Releases](https://github.com/jaydocoder/PlateView/releases) 下载。
 
 ## 文档索引
 

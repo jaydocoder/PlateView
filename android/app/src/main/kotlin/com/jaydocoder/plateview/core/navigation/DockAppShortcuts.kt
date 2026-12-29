@@ -25,10 +25,10 @@ private enum class DockApp(val label: String, val packageName: String, val icon:
 }
 
 @Composable
-internal fun RowScope.DockAppShortcuts() {
+internal fun RowScope.DockAppShortcuts(douyinDockEnabled: Boolean = false) {
     val context = LocalContext.current
     var error by rememberSaveable { mutableStateOf<String?>(null) }
-    DockApp.entries.forEach { app ->
+    DockApp.entries.filter { it != DockApp.Douyin || douyinDockEnabled }.forEach { app ->
         GlassNavigationItem(app.label, app.icon, selected = false, isShortcut = true) {
             error = openDockApp(context, app)
         }

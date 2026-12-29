@@ -582,6 +582,7 @@ private class AuthService(
             DSL.field("u.avatar_content", ByteArray::class.java).`as`("avatar_content"),
             DSL.field("u.avatar_content_type", String::class.java).`as`("avatar_content_type"),
             DSL.field("u.update_policy", String::class.java).`as`("update_policy"),
+            DSL.field("u.douyin_dock_enabled", Boolean::class.java).`as`("douyin_dock_enabled"),
         )
             .from(session)
             .join(userTable).on(DSL.field("u.id", Long::class.java).eq(DSL.field("s.user_id", Long::class.java)))
@@ -606,6 +607,7 @@ private class AuthService(
             DSL.field("avatar_content", ByteArray::class.java).`as`("avatar_content"),
             DSL.field("avatar_content_type", String::class.java).`as`("avatar_content_type"),
             DSL.field("update_policy", String::class.java).`as`("update_policy"),
+            DSL.field("douyin_dock_enabled", Boolean::class.java),
         )
             .from(USERS)
             .where(DSL.field("status", String::class.java).eq("ACTIVE").and(condition))
@@ -631,6 +633,7 @@ private class AuthService(
             scheduleEnabled = PermissionCode.SCHEDULE_READ in effective,
             updatePolicy = get("update_policy", String::class.java),
             wechatWorkOrderAccessEnabled = PermissionCode.WORKORDER_READ in effective,
+            douyinDockEnabled = get("douyin_dock_enabled", Boolean::class.java) ?: false,
         )
     }
     private fun audit(userId: Long, action: String, status: String, requestId: String?) {
@@ -663,7 +666,7 @@ private class AuthService(
     val catalogState: CatalogStateResponse,
     val wechatSyncHealth: WechatSyncHealthResponse?,
 )
-@Serializable private data class UserResponse(val id: Long, val username: String, val role: String, val avatarVersion: Long, val scheduleEnabled: Boolean, val updatePolicy: String, val wechatWorkOrderAccessEnabled: Boolean)
+@Serializable private data class UserResponse(val id: Long, val username: String, val role: String, val avatarVersion: Long, val scheduleEnabled: Boolean, val updatePolicy: String, val wechatWorkOrderAccessEnabled: Boolean, val douyinDockEnabled: Boolean)
 @Serializable private data class ProfileResponse(val id: Long, val username: String, val role: String, val avatarVersion: Long, val hasAvatar: Boolean, val scheduleEnabled: Boolean, val updatePolicy: String, val wechatWorkOrderAccessEnabled: Boolean, val runtimePolicy: ClientRuntimePolicyResponse? = null, val catalogState: CatalogStateResponse? = null, val wechatSyncHealth: WechatSyncHealthResponse? = null)
 private data class UserAccount(
     val id: Long,
@@ -676,6 +679,7 @@ private data class UserAccount(
     val scheduleEnabled: Boolean,
     val updatePolicy: String,
     val wechatWorkOrderAccessEnabled: Boolean,
+    val douyinDockEnabled: Boolean,
 )
 
 @Serializable
@@ -686,7 +690,7 @@ private data class AvatarContent(val content: ByteArray, val contentType: String
 internal data class AvatarUpload(val content: ByteArray, val contentType: String)
 internal class ProfileConflictException(message: String) : RuntimeException(message)
 
-private fun UserAccount.toResponse() = UserResponse(id, username, role, avatarVersion, scheduleEnabled, updatePolicy, wechatWorkOrderAccessEnabled)
+private fun UserAccount.toResponse() = UserResponse(id, username, role, avatarVersion, scheduleEnabled, updatePolicy, wechatWorkOrderAccessEnabled, douyinDockEnabled)
 private fun UserAccount.toProfileResponse(runtimePolicy: ClientRuntimePolicyResponse? = null, catalogState: CatalogStateResponse? = null, wechatSyncHealth: WechatSyncHealthResponse? = null) = ProfileResponse(id, username, role, avatarVersion, avatar != null, scheduleEnabled, updatePolicy, wechatWorkOrderAccessEnabled, runtimePolicy, catalogState, wechatSyncHealth)
 
 private fun UserAccount.canReadWechat(policy: ClientRuntimePolicyResponse): Boolean =

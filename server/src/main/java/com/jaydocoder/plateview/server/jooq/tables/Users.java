@@ -196,6 +196,11 @@ public class Users extends TableImpl<UsersRecord> {
      */
     public final TableField<UsersRecord, Long> CACHE_RESET_REQUESTED_BY = createField(DSL.name("cache_reset_requested_by"), SQLDataType.BIGINT, this, "");
 
+    /**
+     * The column <code>public.users.douyin_dock_enabled</code>.
+     */
+    public final TableField<UsersRecord, Boolean> DOUYIN_DOCK_ENABLED = createField(DSL.name("douyin_dock_enabled"), SQLDataType.BOOLEAN.nullable(false).defaultValue(DSL.field(DSL.raw("false"), SQLDataType.BOOLEAN)), this, "");
+
     private Users(Name alias, Table<UsersRecord> aliased) {
         this(alias, aliased, (Field<?>[]) null, null);
     }

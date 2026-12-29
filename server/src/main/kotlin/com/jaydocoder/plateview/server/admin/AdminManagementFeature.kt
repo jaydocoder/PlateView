@@ -523,6 +523,7 @@ private data class AdminUserUpdateRequest(
     val otherLongTermAccessEnabled: Boolean? = null,
     val residentRemarksAccessEnabled: Boolean? = null,
     val wechatWorkOrderAccessEnabled: Boolean? = null,
+    val douyinDockEnabled: Boolean? = null,
 ) {
     fun toCommand(): AdminUserUpdateCommand = AdminUserUpdateCommand(
         role = parseEnum(role, "账号角色") { AdminValidationException("账号角色无效") },
@@ -535,6 +536,7 @@ private data class AdminUserUpdateRequest(
         otherLongTermAccessEnabled = otherLongTermAccessEnabled,
         residentRemarksAccessEnabled = residentRemarksAccessEnabled,
         wechatWorkOrderAccessEnabled = wechatWorkOrderAccessEnabled,
+        douyinDockEnabled = douyinDockEnabled,
     )
 }
 
@@ -584,6 +586,7 @@ private fun AdminUserRecord.toResponse(includeRealName: Boolean): AdminUserRespo
     otherLongTermAccessEnabled = otherLongTermAccessEnabled,
     residentRemarksAccessEnabled = residentRemarksAccessEnabled,
     wechatWorkOrderAccessEnabled = wechatWorkOrderAccessEnabled,
+    douyinDockEnabled = douyinDockEnabled,
 )
 
 private fun AdminImportBatchSummary.toResponse(): AdminImportBatchSummaryResponse = AdminImportBatchSummaryResponse(
@@ -644,7 +647,7 @@ private fun AdminAuditActor.toResponse(): AdminAuditActorResponse = AdminAuditAc
 @Serializable private data class AdminResidentProfileResponse(val ownerName: String, val identityCardNumber: String, val contactPhone: String?, val remarks: String?)
 @Serializable private data class AdminLongTermProfileResponse(val organizationName: String?, val passHolder: String?, val passageDetails: String?, val remarks: String?)
 @Serializable private data class AdminUserListResponse(val items: List<AdminUserResponse>)
-@Serializable private data class AdminUserResponse(val id: Long, val username: String, val role: String, val status: String, val version: Int, val createdAt: String?, val updatedAt: String?, val avatarVersion: Long, val hasAvatar: Boolean, val realName: String?, val scheduleAccessEnabled: Boolean, val updatePolicy: String, val otherLongTermAccessEnabled: Boolean, val residentRemarksAccessEnabled: Boolean, val wechatWorkOrderAccessEnabled: Boolean)
+@Serializable private data class AdminUserResponse(val id: Long, val username: String, val role: String, val status: String, val version: Int, val createdAt: String?, val updatedAt: String?, val avatarVersion: Long, val hasAvatar: Boolean, val realName: String?, val scheduleAccessEnabled: Boolean, val updatePolicy: String, val otherLongTermAccessEnabled: Boolean, val residentRemarksAccessEnabled: Boolean, val wechatWorkOrderAccessEnabled: Boolean, val douyinDockEnabled: Boolean)
 @Serializable private data class AdminImportBatchListResponse(val items: List<AdminImportBatchSummaryResponse>)
 @Serializable private data class AdminImportBatchSummaryResponse(val id: Long, val sourceFileName: String, val status: String, val totalRows: Int, val validRows: Int, val duplicateRows: Int, val errorRows: Int, val version: Int, val createdAt: String?, val publishedAt: String?, val rollbackAt: String?)
 @Serializable private data class AdminAuditListResponse(

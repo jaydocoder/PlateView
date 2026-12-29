@@ -29,6 +29,18 @@ class CatalogReconcileActionTest {
     }
 
     @Test
+    fun `车辆目录仅因撤权降低组合版本时应重新同步`() {
+        assertEquals(CatalogReconcileAction.SYNCHRONIZE, catalogReconcileAction(402, 400, CatalogKind.VEHICLE))
+        assertEquals(CatalogReconcileAction.SYNCHRONIZE, catalogReconcileAction(400, 402, CatalogKind.VEHICLE))
+        assertEquals(CatalogReconcileAction.SYNCHRONIZE, catalogReconcileAction(403, 402, CatalogKind.VEHICLE))
+        assertEquals(CatalogReconcileAction.SYNCHRONIZE, catalogReconcileAction(402, 403, CatalogKind.VEHICLE))
+        assertTrue(com.jaydocoder.plateview.domain.vehicle.vehicleScopeLost(403, 402))
+        assertFalse(com.jaydocoder.plateview.domain.vehicle.vehicleScopeLost(402, 403))
+        assertEquals(CatalogReconcileAction.REJECT_ROLLBACK, catalogReconcileAction(402, 399, CatalogKind.VEHICLE))
+        assertEquals(CatalogReconcileAction.REJECT_ROLLBACK, catalogReconcileAction(402, 400, CatalogKind.WECHAT_MESSAGE))
+    }
+
+    @Test
     fun `权限撤销必须清空已应用版本以保证恢复后重建`() {
         val revoked = CatalogFreshness(
             kind = CatalogKind.WORK_ORDER,

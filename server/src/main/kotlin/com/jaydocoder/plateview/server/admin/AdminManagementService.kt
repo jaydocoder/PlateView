@@ -266,6 +266,7 @@ internal class AdminManagementService(
             DSL.field("other_long_term_access_enabled", Boolean::class.java),
             DSL.field("resident_remarks_access_enabled", Boolean::class.java),
             DSL.field("wechat_work_order_access_enabled", Boolean::class.java),
+            DSL.field("douyin_dock_enabled", Boolean::class.java),
         ).from(USERS).orderBy(DSL.field("username"), DSL.field("id"))
             .limit(limit.coerceIn(1, MAX_PAGE_SIZE)).offset(offset.coerceAtLeast(0)).fetch()
             .map { record ->
@@ -285,6 +286,7 @@ internal class AdminManagementService(
                     otherLongTermAccessEnabled = record.get(12, Boolean::class.java) ?: false,
                     residentRemarksAccessEnabled = record.get(13, Boolean::class.java) ?: false,
                     wechatWorkOrderAccessEnabled = record.get(14, Boolean::class.java) ?: false,
+                    douyinDockEnabled = record.get(15, Boolean::class.java) ?: false,
                 ), authorizationRepository.effectivePermissions(connection, id))
                     .let { it.copy(role = connection.accountRole(id, it.role)) }
             }
@@ -389,6 +391,10 @@ internal class AdminManagementService(
                 .set(
                     DSL.field("resident_remarks_access_enabled", Boolean::class.java),
                     DSL.coalesce(DSL.inline(command.residentRemarksAccessEnabled), DSL.field("resident_remarks_access_enabled", Boolean::class.java)),
+                )
+                .set(
+                    DSL.field("douyin_dock_enabled", Boolean::class.java),
+                    DSL.coalesce(DSL.inline(command.douyinDockEnabled), DSL.field("douyin_dock_enabled", Boolean::class.java)),
                 )
                 .set(
                     DSL.field("wechat_work_order_access_enabled", Boolean::class.java),
@@ -537,6 +543,7 @@ internal class AdminManagementService(
                 DSL.field("other_long_term_access_enabled", Boolean::class.java),
                 DSL.field("resident_remarks_access_enabled", Boolean::class.java),
                 DSL.field("wechat_work_order_access_enabled", Boolean::class.java),
+                DSL.field("douyin_dock_enabled", Boolean::class.java),
             )
             .from(USERS)
             .where(DSL.field("id", Long::class.java).eq(userId))
@@ -673,6 +680,7 @@ internal class AdminManagementService(
         otherLongTermAccessEnabled = get("other_long_term_access_enabled", Boolean::class.java) ?: false,
         residentRemarksAccessEnabled = get("resident_remarks_access_enabled", Boolean::class.java) ?: false,
         wechatWorkOrderAccessEnabled = get("wechat_work_order_access_enabled", Boolean::class.java) ?: false,
+        douyinDockEnabled = get("douyin_dock_enabled", Boolean::class.java) ?: false,
     )
 
     private fun Connection.findUserForUpdate(userId: Long): AdminUserRecord? =
@@ -693,6 +701,7 @@ internal class AdminManagementService(
                 DSL.field("other_long_term_access_enabled", Boolean::class.java),
                 DSL.field("resident_remarks_access_enabled", Boolean::class.java),
                 DSL.field("wechat_work_order_access_enabled", Boolean::class.java),
+                DSL.field("douyin_dock_enabled", Boolean::class.java),
             )
             .from(USERS)
             .where(DSL.field("id", Long::class.java).eq(userId))
@@ -867,6 +876,7 @@ internal fun hasUserInfoChanged(existing: AdminUserRecord, command: AdminUserUpd
         command.updatePolicy?.let { it != existing.updatePolicy } == true ||
         command.otherLongTermAccessEnabled?.let { it != existing.otherLongTermAccessEnabled } == true ||
         command.residentRemarksAccessEnabled?.let { it != existing.residentRemarksAccessEnabled } == true ||
+        command.douyinDockEnabled?.let { it != existing.douyinDockEnabled } == true ||
         command.wechatWorkOrderAccessEnabled?.let { it != existing.wechatWorkOrderAccessEnabled } == true
 }
 
@@ -1001,6 +1011,7 @@ internal data class AdminUserUpdateCommand(
     val otherLongTermAccessEnabled: Boolean? = null,
     val residentRemarksAccessEnabled: Boolean? = null,
     val wechatWorkOrderAccessEnabled: Boolean? = null,
+    val douyinDockEnabled: Boolean? = null,
 )
 
 internal data class AdminUserRecord(
@@ -1019,6 +1030,7 @@ internal data class AdminUserRecord(
     val otherLongTermAccessEnabled: Boolean = true,
     val residentRemarksAccessEnabled: Boolean = true,
     val wechatWorkOrderAccessEnabled: Boolean = false,
+    val douyinDockEnabled: Boolean = false,
 )
 
 internal fun withEffectivePermissions(

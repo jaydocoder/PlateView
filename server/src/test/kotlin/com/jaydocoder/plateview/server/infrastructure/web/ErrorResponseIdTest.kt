@@ -4,6 +4,8 @@ import com.jaydocoder.plateview.server.auth.PostgresTestDatabase
 import com.jaydocoder.plateview.server.module
 import io.ktor.client.request.get
 import io.ktor.client.request.post
+import io.ktor.client.request.put
+import io.ktor.client.request.header
 import io.ktor.client.request.setBody
 import io.ktor.client.request.bearerAuth
 import io.ktor.http.ContentType
@@ -57,6 +59,50 @@ class ErrorResponseIdTest {
         assertEquals("SUPER_ADMIN", body.getValue("user").jsonObject.getValue("role").jsonPrimitive.content)
         val token = body.getValue("accessToken").jsonPrimitive.content
         assertEquals(HttpStatusCode.OK, client.get("/admin/users") { bearerAuth(token) }.status)
+    }
+
+    @Test
+    fun `抖音入口默认关闭且仅超级管理员可为目标账号切换`() = testApp { client ->
+        suspend fun login(name: String, password: String) = client.post("/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"username":"$name","password":"$password"}""")
+        }.let {
+            assertEquals(HttpStatusCode.OK, it.status)
+            Json.parseToJsonElement(it.bodyAsText()).jsonObject
+        }
+        fun kotlinx.serialization.json.JsonObject.token() = getValue("accessToken").jsonPrimitive.content
+        fun kotlinx.serialization.json.JsonObject.douyin() = getValue("user").jsonObject.getValue("douyinDockEnabled").jsonPrimitive.content
+        val owner = login("rbac-owner", "initial-admin-password")
+        assertEquals("false", owner.douyin())
+        val created = client.post("/admin/users") {
+            bearerAuth(owner.token())
+            contentType(ContentType.Application.Json)
+            setBody("""{"username":"dock-fixture","password":"dock-fixture-password","role":"USER"}""")
+        }
+        assertEquals(HttpStatusCode.Created, created.status)
+        val record = Json.parseToJsonElement(created.bodyAsText()).jsonObject
+        assertEquals("false", record.getValue("douyinDockEnabled").jsonPrimitive.content)
+        val id = record.getValue("id").jsonPrimitive.content
+        var version = record.getValue("version").jsonPrimitive.content
+        suspend fun update(token: String, enabled: Boolean) = client.put("/admin/users/$id") {
+            bearerAuth(token)
+            header("If-Match-Version", version)
+            contentType(ContentType.Application.Json)
+            setBody("""{"role":"USER","status":"ACTIVE","douyinDockEnabled":$enabled}""")
+        }
+        val oldUser = login("dock-fixture", "dock-fixture-password")
+        assertEquals("false", oldUser.douyin())
+        assertEquals(HttpStatusCode.Forbidden, update(oldUser.token(), true).status)
+        val enabled = update(owner.token(), true)
+        assertEquals(HttpStatusCode.OK, enabled.status)
+        val updated = Json.parseToJsonElement(enabled.bodyAsText()).jsonObject
+        assertEquals("true", updated.getValue("douyinDockEnabled").jsonPrimitive.content)
+        version = updated.getValue("version").jsonPrimitive.content
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/auth/profile") { bearerAuth(oldUser.token()) }.status)
+        assertEquals("true", login("dock-fixture", "dock-fixture-password").douyin())
+        assertEquals("false", login("rbac-owner", "initial-admin-password").douyin())
+        assertEquals(HttpStatusCode.OK, update(owner.token(), false).status)
+        assertEquals("false", login("dock-fixture", "dock-fixture-password").douyin())
     }
 
     @Test

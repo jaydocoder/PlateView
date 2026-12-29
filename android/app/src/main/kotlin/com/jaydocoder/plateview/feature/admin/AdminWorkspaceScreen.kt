@@ -597,7 +597,7 @@ fun AdminWorkspaceScreen(
         LiquidGlassDialog(onDismissRequest = onDismissCacheReset) {
             Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("清除客户端缓存", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("将向 ${user.username} 的所有设备发送清缓存指令。登录状态和服务器地址会保留，数据随后自动重建。")
+                Text("${user.username} 的设备将在联网同步时清理缓存并自动重建。不会退出登录或更改服务器地址。")
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismissCacheReset) { Text("取消") }
                     Button(onClick = onConfirmCacheReset, enabled = !uiState.isSaving) { Text("确认发送") }
@@ -1808,6 +1808,16 @@ private fun UserEditorDialog(
                 if (editor.id != null && editor.canEditProfile) {
                     item {
                         UserEditorSwitch(
+                            title = "显示底栏抖音入口",
+                            description = "默认关闭，保存后该账号需重新登录",
+                            checked = editor.douyinDockEnabled,
+                            enabled = !isSaving,
+                            testTag = "admin_douyin_dock_switch",
+                            onCheckedChange = { enabled -> onChanged { it.copy(douyinDockEnabled = enabled, error = null) } },
+                        )
+                    }
+                    item {
+                        UserEditorSwitch(
                             title = "更新策略",
                             description = "关闭时用户自行选择更新；开启后必须在线更新",
                             checked = editor.updatePolicy == UserUpdatePolicy.FORCED,
@@ -1821,10 +1831,9 @@ private fun UserEditorDialog(
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(PlateViewDimensions.compactSpacing)) {
                             Text("车辆数据访问范围", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text("关闭后，目标账号重新登录并同步目录时不会再收到对应数据。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("重新登录并同步后生效", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             UserEditorSwitch(
                                 title = "其他长期通行车辆",
-                                description = "允许查询和缓存其他长期通行车辆",
                                 checked = editor.otherLongTermAccessEnabled,
                                 enabled = !isSaving,
                                 testTag = "admin_other_long_term_access_switch",
@@ -1832,7 +1841,6 @@ private fun UserEditorDialog(
                             )
                             UserEditorSwitch(
                                 title = "村民车辆备注",
-                                description = "允许查看和缓存村民车辆的备注内容",
                                 checked = editor.residentRemarksAccessEnabled,
                                 enabled = !isSaving,
                                 testTag = "admin_resident_remarks_access_switch",
@@ -1840,7 +1848,6 @@ private fun UserEditorDialog(
                             )
                             UserEditorSwitch(
                                 title = "微信车单数据",
-                                description = "允许查询微信群车单、完整人员信息和相关图片",
                                 checked = editor.wechatWorkOrderAccessEnabled,
                                 enabled = !isSaving,
                                 testTag = "admin_wechat_work_order_access_switch",
@@ -1854,7 +1861,7 @@ private fun UserEditorDialog(
                                 ) {
                                     Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("清除该账号客户端缓存")
+                                    Text("清理客户端缓存")
                                 }
                                 cacheResetStatus?.let { status ->
                                     Text(
@@ -1888,7 +1895,7 @@ private fun UserEditorDialog(
 @Composable
 private fun UserEditorSwitch(
     title: String,
-    description: String,
+    description: String? = null,
     checked: Boolean,
     enabled: Boolean,
     testTag: String,
@@ -1903,7 +1910,9 @@ private fun UserEditorSwitch(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                description?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
             }
             Switch(
                 checked = checked,

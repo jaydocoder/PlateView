@@ -47,10 +47,11 @@ data class AuthSession(
     val scheduleEnabled: Boolean = false,
     val updatePolicy: String = "OPTIONAL",
     val wechatWorkOrderAccessEnabled: Boolean = false,
+    val douyinDockEnabled: Boolean = false,
 )
 data class LoginRequest(val username: String, val password: String)
 data class LoginResponse(val accessToken: String, val refreshToken: String, val user: UserDto, val runtimePolicy: ClientRuntimePolicy, val catalogState: ClientCatalogState? = null, val wechatSyncHealth: WechatSyncHealthDto? = null)
-data class UserDto(val id: Long, val username: String, val role: String, val avatarVersion: Long, val scheduleEnabled: Boolean = false, val updatePolicy: String = "OPTIONAL", val wechatWorkOrderAccessEnabled: Boolean = false)
+data class UserDto(val id: Long, val username: String, val role: String, val avatarVersion: Long, val scheduleEnabled: Boolean = false, val updatePolicy: String = "OPTIONAL", val wechatWorkOrderAccessEnabled: Boolean = false, val douyinDockEnabled: Boolean = false)
 data class ProfileDto(val id: Long, val username: String, val role: String, val avatarVersion: Long, val hasAvatar: Boolean, val scheduleEnabled: Boolean = false, val updatePolicy: String = "OPTIONAL", val wechatWorkOrderAccessEnabled: Boolean = false, val runtimePolicy: ClientRuntimePolicy? = null, val catalogState: ClientCatalogState? = null, val wechatSyncHealth: WechatSyncHealthDto? = null)
 data class ProfileUpdateRequest(
     val username: String? = null,
@@ -117,6 +118,7 @@ class AuthRepository @Inject constructor(
             userId = p[USER_ID] ?: return@map null,
             avatarVersion = p[AVATAR_VERSION] ?: 0L,
             scheduleEnabled = p[SCHEDULE_ENABLED] ?: false,
+            douyinDockEnabled = p[DOUYIN_DOCK_ENABLED] ?: false,
             updatePolicy = p[UPDATE_POLICY] ?: "OPTIONAL",
             wechatWorkOrderAccessEnabled = p[WECHAT_WORK_ORDER_ACCESS] ?: false,
         )
@@ -127,6 +129,9 @@ class AuthRepository @Inject constructor(
         if (!response.user.wechatWorkOrderAccessEnabled) {
             workOrderRepository.clear(response.user.id)
         }
+        response.catalogState?.let {
+            catalogConsistencyCoordinator.invalidateRestrictedVehicleSnapshot(response.user.id, it.vehicleRevision)
+        }
         context.authDataStore.edit { preferences ->
             preferences[ACCESS] = response.accessToken
             preferences[REFRESH] = response.refreshToken
@@ -135,6 +140,7 @@ class AuthRepository @Inject constructor(
             preferences[ROLE] = response.user.role
             preferences[AVATAR_VERSION] = response.user.avatarVersion
             preferences[SCHEDULE_ENABLED] = response.user.scheduleEnabled
+            preferences[DOUYIN_DOCK_ENABLED] = response.user.douyinDockEnabled
             preferences[UPDATE_POLICY] = response.user.updatePolicy
             preferences[WECHAT_WORK_ORDER_ACCESS] = response.user.wechatWorkOrderAccessEnabled
         }
@@ -235,6 +241,7 @@ class AuthRepository @Inject constructor(
         val USER_ID = longPreferencesKey("user_id")
         val AVATAR_VERSION = longPreferencesKey("avatar_version")
         val SCHEDULE_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("schedule_enabled")
+        val DOUYIN_DOCK_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("douyin_dock_enabled")
         val UPDATE_POLICY = stringPreferencesKey("update_policy")
         val WECHAT_WORK_ORDER_ACCESS = androidx.datastore.preferences.core.booleanPreferencesKey("wechat_work_order_access")
     }
@@ -330,6 +337,7 @@ private fun UserDto.toSession(accessToken: String, refreshToken: String) = AuthS
     userId = id,
     avatarVersion = avatarVersion,
     scheduleEnabled = scheduleEnabled,
+    douyinDockEnabled = douyinDockEnabled,
     updatePolicy = updatePolicy,
     wechatWorkOrderAccessEnabled = wechatWorkOrderAccessEnabled,
 )

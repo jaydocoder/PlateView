@@ -313,7 +313,7 @@ class AdminWorkspaceScreenTest {
         composeRule.onNodeWithTag("admin_editor_content").performScrollToIndex(6)
         composeRule.onNodeWithTag("admin_schedule_access_switch").assertIsDisplayed()
         composeRule.onNodeWithText("显示排班功能").assertIsDisplayed()
-        composeRule.onNodeWithTag("admin_editor_content").performScrollToIndex(7)
+        composeRule.onNodeWithTag("admin_editor_content").performScrollToNode(hasTestTag("admin_update_policy_switch"))
         composeRule.onNodeWithTag("admin_update_policy_switch").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(UserUpdatePolicy.FORCED, changedEditor.updatePolicy) }
         composeRule.onNodeWithTag("admin_update_policy_switch").performClick()

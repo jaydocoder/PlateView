@@ -3732,6 +3732,9 @@ components:
           type: integer
           format: int64
           title: Long
+        douyinDockEnabled:
+          type: boolean
+          title: Boolean
         id:
           type: integer
           format: int64
@@ -3753,6 +3756,7 @@ components:
           title: Boolean
       required:
       - avatarVersion
+      - douyinDockEnabled
       - id
       - role
       - scheduleEnabled
@@ -5432,6 +5436,9 @@ components:
           - 'null'
           - string
           title: String
+        douyinDockEnabled:
+          type: boolean
+          title: Boolean
         hasAvatar:
           type: boolean
           title: Boolean
@@ -5479,6 +5486,7 @@ components:
           title: Boolean
       required:
       - avatarVersion
+      - douyinDockEnabled
       - hasAvatar
       - id
       - otherLongTermAccessEnabled
@@ -5532,6 +5540,11 @@ components:
     com.jaydocoder.plateview.server.admin.AdminUserUpdateRequest:
       type: object
       properties:
+        douyinDockEnabled:
+          type:
+          - 'null'
+          - boolean
+          title: Boolean
         otherLongTermAccessEnabled:
           type:
           - 'null'

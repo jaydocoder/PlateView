@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.jaydocoder.plateview.data.network.ClientRuntimePolicyProvider
 import com.jaydocoder.plateview.domain.vehicle.VehicleCacheRepository
+import com.jaydocoder.plateview.domain.vehicle.vehicleDataRevision
+import com.jaydocoder.plateview.domain.vehicle.vehicleScopeBits
 import com.jaydocoder.plateview.domain.workorder.WorkOrderRepository
 import com.jaydocoder.plateview.feature.auth.AuthSession
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -51,9 +53,14 @@ enum class CatalogSyncStatus { CONFIRMED, CHECKING, OUTDATED, SYNCING, OFFLINE_S
 
 internal enum class CatalogReconcileAction { CONFIRM, SYNCHRONIZE, REVOKE, REJECT_ROLLBACK }
 
-internal fun catalogReconcileAction(appliedRevision: Long, remoteRevision: Long): CatalogReconcileAction = when {
+internal fun catalogReconcileAction(
+    appliedRevision: Long,
+    remoteRevision: Long,
+    kind: CatalogKind = CatalogKind.WORK_ORDER,
+): CatalogReconcileAction = when {
     remoteRevision < 0 -> CatalogReconcileAction.REVOKE
-    appliedRevision > remoteRevision -> CatalogReconcileAction.REJECT_ROLLBACK
+    (if (kind == CatalogKind.VEHICLE) appliedRevision.vehicleDataRevision() > remoteRevision.vehicleDataRevision()
+    else appliedRevision > remoteRevision) -> CatalogReconcileAction.REJECT_ROLLBACK
     appliedRevision == remoteRevision -> CatalogReconcileAction.CONFIRM
     else -> CatalogReconcileAction.SYNCHRONIZE
 }
@@ -145,6 +152,10 @@ class CatalogConsistencyCoordinator @Inject constructor(
     private val activeUserId = AtomicLong(NO_ACTIVE_USER)
     private val _freshness = MutableStateFlow(CatalogKind.entries.associateWith(::CatalogFreshness))
     override val freshness: StateFlow<Map<CatalogKind, CatalogFreshness>> = _freshness.asStateFlow()
+    internal suspend fun invalidateRestrictedVehicleSnapshot(userId: Long, revision: Long) {
+        vehicleCacheRepository.invalidateRestrictedSnapshot(userId, revision)
+    }
+
 
     suspend fun accept(session: AuthSession, remote: ClientCatalogState, fast: Boolean = false) {
         activateAccount(session.userId)
@@ -230,7 +241,12 @@ class CatalogConsistencyCoordinator @Inject constructor(
         initial: CatalogFreshness,
         fast: Boolean = false,
     ) = kindLocks.getValue(kind).withLock {
-        when (catalogReconcileAction(initial.appliedRevision, remoteRevision)) {
+        if (kind == CatalogKind.VEHICLE && remoteRevision >= 0) {
+            invalidateRestrictedVehicleSnapshot(session.userId, remoteRevision)
+        }
+        val vehicleScopeChanged = kind == CatalogKind.VEHICLE &&
+            initial.appliedRevision.vehicleScopeBits() != remoteRevision.vehicleScopeBits()
+        when (catalogReconcileAction(initial.appliedRevision, remoteRevision, kind)) {
             CatalogReconcileAction.REVOKE -> {
                 if (initial.status == CatalogSyncStatus.PERMISSION_REVOKED) return@withLock
                 revoke(session.userId, kind)
@@ -249,6 +265,9 @@ class CatalogConsistencyCoordinator @Inject constructor(
         }
         val now = System.currentTimeMillis()
         val repair = when (kind) {
+            // 登录前可能已清掉旧权限快照，不能只信已应用版本记录。
+            CatalogKind.VEHICLE -> initial.appliedRevision == remoteRevision &&
+                !vehicleCacheRepository.hasSnapshotAtRevision(session.userId, remoteRevision)
             CatalogKind.WORK_ORDER -> workOrderRepository.needsCatalogRepair(session.userId, true, false)
             CatalogKind.WECHAT_MESSAGE -> workOrderRepository.needsCatalogRepair(session.userId, false, true)
             else -> false
@@ -262,7 +281,7 @@ class CatalogConsistencyCoordinator @Inject constructor(
             ))
             return@withLock
         }
-        if (!fast && !repair && shouldDeferCatalogSync(initial.lastSuccessfulSyncAtEpochMillis, now)) {
+        if (!fast && !repair && !vehicleScopeChanged && shouldDeferCatalogSync(initial.lastSuccessfulSyncAtEpochMillis, now)) {
             persist(session.userId, initial.copy(
                 observedServerRevision = remoteRevision,
                 status = CatalogSyncStatus.OUTDATED,
