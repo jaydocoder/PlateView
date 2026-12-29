@@ -6,6 +6,8 @@ class AuthorizationService(private val dataSource: DataSource) {
     private val repository = AuthorizationRepository(dataSource)
 
     fun hasPermission(userId: Long, code: PermissionCode): Boolean = decision(userId, code).allowed
+    internal fun hasPermission(connection: java.sql.Connection, userId: Long, code: PermissionCode): Boolean =
+        decide(userId, code, repository.snapshot(connection, userId, code)).allowed
     fun requirePermission(userId: Long, code: PermissionCode) { if (!hasPermission(userId, code)) throw AuthorizationDeniedException(userId, code) }
     fun decision(userId: Long, code: PermissionCode): PermissionDecision = decide(userId, code, repository.snapshot(userId, code))
     fun setUserOverride(actorId: Long, targetUserId: Long, code: PermissionCode, effect: PermissionEffect?, requestId: String? = null) = repository.mutate(actorId, targetUserId, code, effect, requestId)

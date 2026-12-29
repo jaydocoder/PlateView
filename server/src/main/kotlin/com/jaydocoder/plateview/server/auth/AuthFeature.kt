@@ -593,7 +593,7 @@ private class AuthService(
             .and(DSL.field("s.auth_version", Long::class.java).eq(DSL.field("u.auth_version", Long::class.java)))
             .limit(1)
             .fetchOne() ?: return@use null
-        result.toUserAccount()
+        result.toUserAccount(connection)
     }
 
     private fun findActiveUser(connection: java.sql.Connection, condition: org.jooq.Condition): UserAccount? {
@@ -613,17 +613,17 @@ private class AuthService(
             .where(DSL.field("status", String::class.java).eq("ACTIVE").and(condition))
             .limit(1)
             .fetchOne() ?: return null
-        return result.toUserAccount()
+        return result.toUserAccount(connection)
     }
 
-    private fun org.jooq.Record.toUserAccount(): UserAccount {
+    private fun org.jooq.Record.toUserAccount(connection: java.sql.Connection): UserAccount {
         val userId = get("id", Long::class.java)!!
-        val effective = AuthorizationService(dataSource).effectivePermissions(userId)
+        val effective = AuthorizationRepository(dataSource).effectivePermissions(connection, userId)
         return UserAccount(
             id = userId,
             username = get("username", String::class.java)!!,
             passwordHash = get("password_hash", String::class.java)!!,
-            role = JooqConfiguration.dsl(dataSource).select(DSL.field("role_code", String::class.java))
+            role = JooqConfiguration.dsl(connection).select(DSL.field("role_code", String::class.java))
                 .from(DSL.table("user_roles"))
                 .where(DSL.field("user_id", Long::class.java).eq(userId))
                 .fetchOne(0, String::class.java) ?: "USER",

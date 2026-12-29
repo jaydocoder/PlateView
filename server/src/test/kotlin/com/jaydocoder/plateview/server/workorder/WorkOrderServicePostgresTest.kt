@@ -36,6 +36,40 @@ class WorkOrderServicePostgresTest {
     }
 
     @Test
+    fun `增量目录从联合游标直接定位且同版本跨页不漏不重`() {
+        connection.createStatement().use { statement ->
+            statement.executeUpdate("UPDATE work_order_catalog_state SET revision = 3000 WHERE id = 1")
+            for (table in listOf("work_order_catalog_changes", "wechat_message_catalog_changes")) {
+                statement.executeUpdate("INSERT INTO $table (revision, entity_id, operation, entity_created_revision) SELECT i / 10, i, 'DELETE', 0 FROM generate_series(10, 30000) i")
+                statement.execute("ANALYZE $table")
+            }
+        }
+        val sql = mutableListOf<String>()
+        val probe = com.jaydocoder.plateview.server.QueryProbe(database.dataSource()) { sql.add(it) }
+        val tested = WorkOrderService(probe)
+        probe.measure {
+            val orders = tested.changes(2900, 29005, 3000, 5)
+            val messages = tested.messageChanges(2900, 29005, 3000, 5)
+            assertEquals((29006L..29010L).toList(), orders.tombstones.map { it.entityId })
+            assertEquals(orders.tombstones, messages.tombstones)
+            assertEquals(2901L, orders.nextVersion)
+            assertTrue(orders.hasMore && messages.hasMore)
+            val next = tested.changes(orders.nextVersion, orders.nextId, 3000, 5)
+            assertEquals((29011L..29015L).toList(), next.tombstones.map { it.entityId })
+        }
+        val pages = sql.filter { it.contains("order by revision, entity_id", ignoreCase = true) }
+        assertEquals(3, pages.size)
+        for (page in pages) {
+            val plan = connection.createStatement().use { statement ->
+                statement.executeQuery("EXPLAIN (ANALYZE, BUFFERS) $page").use { rows ->
+                    buildList { while (rows.next()) add(rows.getString(1)) }.joinToString("\n")
+                }
+            }
+            assertTrue(plan.lineSequence().any { "Index Cond:" in it && "ROW(revision, entity_id)" in it }, plan)
+        }
+    }
+
+    @Test
     fun `群候选按账号分页且全局删除只清理配置与派生目录`() {
         val first = "44367002464@chatroom"
         val second = "31463879194@chatroom"
@@ -213,6 +247,40 @@ class WorkOrderServicePostgresTest {
         assertEquals(1, summary.clientCount)
         assertEquals(1, summary.completedCount)
         assertEquals(123L, summary.totalBytes)
+
+        val probe = com.jaydocoder.plateview.server.QueryProbe(database.dataSource())
+        val measured = WorkOrderService(probe)
+        val items = List(201) { index ->
+            AttachmentCacheStatusItemRequest(imageId, "original", "COMPLETED", index.toLong())
+        }
+        val request = AttachmentCacheStatusRequest("device-12345678", 2, items)
+        val (_, calls) = probe.measure { measured.saveAttachmentCacheStatus(userId, request) }
+        assertTrue(calls.batches in 1..4)
+        assertTrue(calls.executions <= 5)
+        fun total(device: String = request.clientInstanceId) =
+            service.attachmentCacheStatusSummary(userId, device, 1, 5).currentClient?.totalBytes
+        assertEquals(200L, total())
+        measured.saveAttachmentCacheStatus(userId, request)
+        assertEquals(200L, total())
+        measured.saveAttachmentCacheStatus(userId, request.copy(clientInstanceId = "another-device", items = items.take(2)))
+        assertEquals(1L, total("another-device"))
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> {
+            measured.saveAttachmentCacheStatus(userId, request.copy(items = items.take(200) + items.last().copy(status = "INVALID")))
+        }
+        assertEquals(200L, total())
+        connection.prepareStatement("SELECT downloaded_bytes, manifest_revision FROM client_attachment_cache_status WHERE user_id = ? AND client_instance_id = ?").use { statement ->
+            statement.setLong(1, userId)
+            statement.setString(2, request.clientInstanceId)
+            statement.executeQuery().use { rows ->
+                assertTrue(rows.next())
+                assertEquals(200L, rows.getLong(1))
+                assertEquals(2L, rows.getLong(2))
+                assertFalse(rows.next())
+            }
+        }
+        measured.saveAttachmentCacheStatus(userId, request.copy(items = emptyList()))
+        assertEquals(0L, total())
+        assertEquals(1L, total("another-device"))
     }
 
     @Test

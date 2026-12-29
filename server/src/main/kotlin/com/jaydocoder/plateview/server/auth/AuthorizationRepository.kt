@@ -77,7 +77,7 @@ internal class AuthorizationRepository(private val dataSource: DataSource) {
     fun snapshot(userId: Long, code: PermissionCode): AuthorizationSnapshot =
         dataSource.connection.use { snapshot(it, userId, code) }
 
-    private fun snapshot(connection: Connection, userId: Long, code: PermissionCode): AuthorizationSnapshot {
+    fun snapshot(connection: Connection, userId: Long, code: PermissionCode): AuthorizationSnapshot {
         val dsl = JooqConfiguration.dsl(connection)
         val active = field(
             "u.status = {0}",

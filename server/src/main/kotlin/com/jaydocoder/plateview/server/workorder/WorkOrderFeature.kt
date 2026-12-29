@@ -124,8 +124,7 @@ internal fun Application.configureWorkOrderFeature() {
             }) {
                 call.requireCollector(collectorToken)
                 rebuildService.assertUploadAllowed()
-                val upload = call.receiveImageUpload(imageStorage)
-                call.respond(WorkOrderImageUploadResponse(service.upsertImage(upload)))
+                call.storeImageUpload(imageStorage, service)
             }
             documentedPost("/attachments", {
                 specId = OPENAPI_SPEC_ID
@@ -143,8 +142,7 @@ internal fun Application.configureWorkOrderFeature() {
             }) {
                 call.requireCollector(collectorToken)
                 rebuildService.assertUploadAllowed()
-                val upload = call.receiveImageUpload(imageStorage)
-                call.respond(WorkOrderImageUploadResponse(service.upsertImage(upload)))
+                call.storeImageUpload(imageStorage, service)
             }
         }
 
@@ -885,7 +883,27 @@ private fun ApplicationCall.auditWorkOrderAdmin(actorId: Long, action: String, t
 private fun ApplicationCall.recordId(): Long = parameters["recordId"]?.toLongOrNull()
     ?: throw IllegalArgumentException("微信车单标识无效")
 
-private suspend fun ApplicationCall.receiveImageUpload(storage: WorkOrderImageStorage): WorkOrderImageUpload {
+internal val UploadTimingProbe = io.ktor.util.AttributeKey<(Long, Long, Long) -> Unit>("plateview.upload-timing-probe")
+
+private suspend fun ApplicationCall.storeImageUpload(storage: WorkOrderImageStorage, service: WorkOrderService) {
+    val probe = application.attributes.getOrNull(UploadTimingProbe)
+    var receiveNs = 0L
+    var saveNs = 0L
+    val upload = receiveImageUpload(storage, if (probe == null) null else { receive, save ->
+        receiveNs = receive
+        saveNs = save
+    })
+    val started = if (probe != null) System.nanoTime() else 0L
+    val id = service.upsertImage(upload)
+    probe?.invoke(receiveNs, saveNs, System.nanoTime() - started)
+    respond(WorkOrderImageUploadResponse(id))
+}
+
+private suspend fun ApplicationCall.receiveImageUpload(
+    storage: WorkOrderImageStorage,
+    timing: ((Long, Long) -> Unit)?,
+): WorkOrderImageUpload {
+    val receiveStart = if (timing != null) System.nanoTime() else 0L
     val fields = mutableMapOf<String, String>()
     val files = mutableMapOf<String, StoredUpload>()
     val multipart = receiveMultipart()
@@ -908,11 +926,14 @@ private suspend fun ApplicationCall.receiveImageUpload(storage: WorkOrderImageSt
             part.dispose()
         }
     }
+    val receiveNs = if (timing != null) System.nanoTime() - receiveStart else 0L
     val sourceKey = fields.required("sourceKey")
     val attachmentId = fields.required("localAttachmentId")
     val sourceQuality = fields["sourceQuality"]?.uppercase() ?: "UNKNOWN"
     require(sourceQuality in ATTACHMENT_SOURCE_QUALITIES) { "微信附件资源质量无效" }
+    val saveStart = if (timing != null) System.nanoTime() else 0L
     val paths = storage.save(sourceKey, attachmentId, files)
+    timing?.invoke(receiveNs, System.nanoTime() - saveStart)
     val availability = when {
         files["original"] != null -> "AVAILABLE"
         files["preview"] != null || files["thumbnail"] != null -> "THUMBNAIL_ONLY"

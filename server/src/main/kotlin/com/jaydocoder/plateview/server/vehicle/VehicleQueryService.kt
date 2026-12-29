@@ -180,11 +180,8 @@ internal class VehicleQueryService(
             )
             .from(VEHICLE_CATALOG_CHANGES)
             .where(
-                DSL.field("revision", Long::class.java).gt(afterRawRevision)
-                    .or(
-                        DSL.field("revision", Long::class.java).eq(afterRawRevision)
-                            .and(DSL.field("entity_id", Long::class.java).gt(afterId.coerceAtLeast(0))),
-                    ),
+                DSL.row(DSL.field("revision", Long::class.java), DSL.field("entity_id", Long::class.java))
+                    .gt(afterRawRevision, afterId.coerceAtLeast(0)),
             )
             .and(DSL.field("revision", Long::class.java).le(targetRawRevision))
             .orderBy(DSL.field("revision"), DSL.field("entity_id"))
@@ -286,12 +283,12 @@ internal class VehicleQueryService(
     }
 
 
-    private fun searchVehicles(
+    private fun Connection.searchVehicles(
         normalizedKeyword: String,
         accessScope: VehicleAccessScope,
         limit: Int,
     ): List<org.jooq.Record> {
-        val dsl = JooqConfiguration.dsl(dataSource)
+        val dsl = JooqConfiguration.dsl(this)
         val statusRank = DSL.field(
             "CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END",
             Int::class.java,
@@ -350,12 +347,12 @@ internal class VehicleQueryService(
             .fetch()
     }
 
-    private fun searchExactPlate(
+    private fun Connection.searchExactPlate(
         normalizedPlate: String,
         accessScope: VehicleAccessScope,
         limit: Int,
     ): List<org.jooq.Record> {
-        val dsl = JooqConfiguration.dsl(dataSource)
+        val dsl = JooqConfiguration.dsl(this)
         val statusRank = DSL.field("CASE WHEN v.status = 'ACTIVE' THEN 0 ELSE 1 END", Int::class.java)
         val categoryRank = DSL.field(
             "CASE WHEN v.category = ? THEN 0 ELSE 1 END",
@@ -374,7 +371,8 @@ internal class VehicleQueryService(
             .leftJoin(LONG_TERM_PROFILES.`as`("lp"))
             .on(DSL.field("lp.vehicle_id", Long::class.java).eq(DSL.field("v.id", Long::class.java)))
             .where(DSL.field("v.normalized_plate", String::class.java).eq(normalizedPlate))
-            .and(DSL.field("v.status", String::class.java).ne(DELETED))
+            // 与车辆状态约束中的非删除状态等价，使状态、车牌联合索引可以直接定位。
+            .and(DSL.field("v.status", String::class.java).`in`("ACTIVE", "STRICT_CHECK", "BLACKLISTED", "INACTIVE"))
             .and(
                 if (accessScope.otherLongTermAccessEnabled) DSL.trueCondition()
                 else DSL.field("v.category", String::class.java).ne(OTHER_LONG_TERM)

@@ -220,7 +220,7 @@ internal class ClientPolicyService(private val dataSource: DataSource) {
             ).from(USERS).where(DSL.field("id").eq(userId)).fetchOne()
             ?: throw IllegalArgumentException("用户不存在")
         val user = row.get(0, String::class.java) to (row.get(1, Long::class.java) ?: 0L)
-        policy.toRuntime(authorization.hasPermission(userId, PermissionCode.CLIENT_POLICY_MANAGE), user.second)
+        policy.toRuntime(authorization.hasPermission(connection, userId, PermissionCode.CLIENT_POLICY_MANAGE), user.second)
     }
 
     fun resultLimits(userId: Long): ClientResultLimits {

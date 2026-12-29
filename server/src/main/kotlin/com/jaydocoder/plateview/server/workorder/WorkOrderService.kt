@@ -325,11 +325,8 @@ internal class WorkOrderService(private val dataSource: DataSource) {
             )
             .from(WORK_ORDER_CATALOG_CHANGES)
             .where(
-                DSL.field("revision", Long::class.java).gt(afterVersion.coerceAtLeast(0))
-                    .or(
-                        DSL.field("revision", Long::class.java).eq(afterVersion.coerceAtLeast(0))
-                            .and(DSL.field("entity_id", Long::class.java).gt(afterId.coerceAtLeast(0))),
-                    ),
+                DSL.row(DSL.field("revision", Long::class.java), DSL.field("entity_id", Long::class.java))
+                    .gt(afterVersion.coerceAtLeast(0), afterId.coerceAtLeast(0)),
             )
             .and(DSL.field("revision", Long::class.java).le(targetRevision))
             .orderBy(DSL.field("revision"), DSL.field("entity_id"))
@@ -370,11 +367,8 @@ internal class WorkOrderService(private val dataSource: DataSource) {
             )
             .from(WECHAT_MESSAGE_CATALOG_CHANGES)
             .where(
-                DSL.field("revision", Long::class.java).gt(afterVersion.coerceAtLeast(0))
-                    .or(
-                        DSL.field("revision", Long::class.java).eq(afterVersion.coerceAtLeast(0))
-                            .and(DSL.field("entity_id", Long::class.java).gt(afterId.coerceAtLeast(0))),
-                    ),
+                DSL.row(DSL.field("revision", Long::class.java), DSL.field("entity_id", Long::class.java))
+                    .gt(afterVersion.coerceAtLeast(0), afterId.coerceAtLeast(0)),
             )
             .and(DSL.field("revision", Long::class.java).le(targetRevision))
             .orderBy(DSL.field("revision"), DSL.field("entity_id"))
@@ -678,38 +672,34 @@ internal class WorkOrderService(private val dataSource: DataSource) {
                 .and(DSL.field("client_instance_id").eq(request.clientInstanceId))
                 .execute()
         }
-        request.items.forEach { item ->
-            require(item.variant in setOf("original", "preview", "thumbnail")) { "附件规格无效" }
-            require(item.status in setOf("DISCOVERED", "WAITING_NETWORK", "DOWNLOADING", "PAUSED", "RETRY_WAIT", "COMPLETED", "FAILED", "REVOKED", "SOURCE_UNAVAILABLE")) { "附件缓存状态无效" }
-            JooqConfiguration.dsl(connection)
-                .insertInto(CLIENT_ATTACHMENT_CACHE_STATUS)
-                .columns(
-                    DSL.field("user_id"), DSL.field("client_instance_id"), DSL.field("manifest_revision"),
-                    DSL.field("attachment_id"), DSL.field("variant"), DSL.field("status"),
-                    DSL.field("downloaded_bytes"), DSL.field("expected_size"), DSL.field("sha256"),
-                    DSL.field("attempt_count"), DSL.field("last_error_code"), DSL.field("updated_at"),
-                )
-                .values(
-                    userId, request.clientInstanceId, request.manifestRevision, item.attachmentId, item.variant,
-                    item.status, item.downloadedBytes.coerceAtLeast(0), item.expectedSize, item.sha256,
-                    item.attemptCount.coerceAtLeast(0), item.lastErrorCode, DSL.currentTimestamp(),
-                )
-                .onConflict(
-                    DSL.field("user_id"), DSL.field("client_instance_id"),
-                    DSL.field("attachment_id"), DSL.field("variant"),
-                )
-                .doUpdate()
-                .set(DSL.field("manifest_revision", Long::class.java), DSL.field("excluded.manifest_revision", Long::class.java))
-                .set(DSL.field("status", String::class.java), DSL.field("excluded.status", String::class.java))
-                .set(DSL.field("downloaded_bytes", Long::class.java), DSL.field("excluded.downloaded_bytes", Long::class.java))
-                .set(DSL.field("expected_size", Long::class.java), DSL.field("excluded.expected_size", Long::class.java))
-                .set(DSL.field("sha256", String::class.java), DSL.field("excluded.sha256", String::class.java))
-                .set(DSL.field("attempt_count", Int::class.java), DSL.field("excluded.attempt_count", Int::class.java))
-                .set(DSL.field("last_error_code", String::class.java), DSL.field("excluded.last_error_code", String::class.java))
-                .set(DSL.field("updated_at"), DSL.currentTimestamp())
-                .execute()
-        }
         val dsl = JooqConfiguration.dsl(connection)
+        val status = CLIENT_ATTACHMENT_CACHE_STATUS
+        val upsert = dsl.insertInto(status, status.USER_ID, status.CLIENT_INSTANCE_ID, status.MANIFEST_REVISION,
+            status.ATTACHMENT_ID, status.VARIANT, status.STATUS, status.DOWNLOADED_BYTES, status.EXPECTED_SIZE,
+            status.SHA256, status.ATTEMPT_COUNT, status.LAST_ERROR_CODE)
+            .values(0L, "", 0L, 0L, "", "", 0L, null, null, 0, null)
+            .onConflict(status.USER_ID, status.CLIENT_INSTANCE_ID, status.ATTACHMENT_ID, status.VARIANT)
+            .doUpdate()
+            .set(status.MANIFEST_REVISION, DSL.excluded(status.MANIFEST_REVISION))
+            .set(status.STATUS, DSL.excluded(status.STATUS))
+            .set(status.DOWNLOADED_BYTES, DSL.excluded(status.DOWNLOADED_BYTES))
+            .set(status.EXPECTED_SIZE, DSL.excluded(status.EXPECTED_SIZE))
+            .set(status.SHA256, DSL.excluded(status.SHA256))
+            .set(status.ATTEMPT_COUNT, DSL.excluded(status.ATTEMPT_COUNT))
+            .set(status.LAST_ERROR_CODE, DSL.excluded(status.LAST_ERROR_CODE))
+            .set(status.UPDATED_AT, DSL.excluded(status.UPDATED_AT))
+        // 按原顺序逐行绑定；同一冲突键重复出现时仍以最后一项为准。
+        for (chunk in request.items.chunked(100)) {
+            val batch = dsl.batch(upsert)
+            for (item in chunk) {
+                require(item.variant in setOf("original", "preview", "thumbnail")) { "附件规格无效" }
+                require(item.status in setOf("DISCOVERED", "WAITING_NETWORK", "DOWNLOADING", "PAUSED", "RETRY_WAIT", "COMPLETED", "FAILED", "REVOKED", "SOURCE_UNAVAILABLE")) { "附件缓存状态无效" }
+                batch.bind(userId, request.clientInstanceId, request.manifestRevision, item.attachmentId, item.variant,
+                    item.status, item.downloadedBytes.coerceAtLeast(0), item.expectedSize, item.sha256,
+                    item.attemptCount.coerceAtLeast(0), item.lastErrorCode)
+            }
+            batch.execute()
+        }
         val pendingStatuses = listOf("DISCOVERED", "WAITING_NETWORK", "DOWNLOADING", "PAUSED", "RETRY_WAIT")
         val aggregate = dsl
             .select(

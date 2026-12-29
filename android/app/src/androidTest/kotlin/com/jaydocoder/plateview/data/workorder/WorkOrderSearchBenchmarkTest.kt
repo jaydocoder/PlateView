@@ -118,4 +118,33 @@ class WorkOrderSearchBenchmarkTest {
             percentile(messageSamples, 0.50), percentile(messageSamples, 0.95), percentile(messageSamples, 0.99)))
         Unit
     }
+
+    @Test
+    fun 合成双代次查询计划() = runBlocking {
+        val index = WorkOrderSearchIndex(database)
+        val dao = database.dao()
+        for (generation in 0L..1L) {
+            dao.upsertMessages((1L..1000L).map { id ->
+                WechatMessageCacheEntity(
+                    userId = 7, messageId = id, generation = generation, businessType = "GENERAL_MESSAGE",
+                    displayName = "合成", sourceName = "合成", sentAt = "$id", searchableText = "合成聊天正文$id",
+                    catalogRevision = id, cachedAt = id, lastValidatedAt = id, detailJson = "{}",
+                    rawContent = "合成聊天正文$id", matchedSnippet = "", sourceKey = "fixture",
+                )
+            })
+        }
+        val db = database.openHelper.writableDatabase
+        index.ensureReady()
+        val short = "SELECT messageId FROM wechat_message_cache WHERE userId=7 AND generation=0 AND searchableText LIKE '%'||'聊天'||'%' ORDER BY sentAt DESC,messageId DESC LIMIT 8"
+        val active = "SELECT %s(rowid) FROM wechat_message_cache WHERE userId=7 AND generation=0"
+        val fts = "SELECT c.messageId FROM wechat_message_search_fts f CROSS JOIN wechat_message_cache c ON c.rowid=f.rowid WHERE c.userId=7 AND c.generation=0 AND wechat_message_search_fts MATCH '聊天正文'"
+        val bounded = "$fts AND f.rowid BETWEEN (${active.format("min")}) AND (${active.format("max")})"
+        for ((label, sql) in listOf("短词" to short, "双代次全文" to "$bounded ORDER BY c.sentAt DESC,c.messageId DESC LIMIT 8")) {
+            val plan = db.query("EXPLAIN QUERY PLAN $sql").use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.getString(3)) }.joinToString(" | ")
+            }
+            Log.i("PlateViewIndexAudit", "$label: $plan")
+            assertTrue(plan, if (label == "短词") "USING INDEX" in plan else "VIRTUAL TABLE INDEX" in plan)
+        }
+    }
 }

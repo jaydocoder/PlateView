@@ -100,6 +100,18 @@ class VehicleQueryServicePostgresTest {
         assertNotNull(detail.longTermProfile)
     }
 
+    @Test
+    fun `精确和模糊搜索复用目录查询连接`() {
+        val id = insertVehicle("新A12345", "RESIDENT", "ACTIVE", insertUser())
+        val probe = com.jaydocoder.plateview.server.QueryProbe(database.dataSource())
+        val measured = VehicleQueryService(probe)
+        for (keyword in listOf("新A12345", "123", "新B99999")) {
+            val (page, sample) = probe.measure { measured.searchPage(keyword, VehicleAccessScope(false, false)) }
+            assertEquals(if (keyword == "新B99999") emptyList() else listOf(id), page.items.map { it.id })
+            assertEquals(1, sample.borrows, "搜索和目录版本应共用一个连接")
+        }
+    }
+
     private fun insertUser(): Long =
         connection.prepareStatement(
             "INSERT INTO users (username, password_hash, role, status) VALUES ('vehicle-actor', 'hash', 'ADMIN', 'ACTIVE') RETURNING id",

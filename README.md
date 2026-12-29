@@ -145,3 +145,5 @@ cd android
 cd server
 ./gradlew test
 ```
+
+服务端 SQL 性能对比使用本机隔离 PostgreSQL 和合成数据，从仓库根目录运行 `bash infra/server-query-benchmark.sh`。执行计划采样及指标口径见[测试与验收计划](docs/09-测试与验收计划.md#服务端查询基准)。
