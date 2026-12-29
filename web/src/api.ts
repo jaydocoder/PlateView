@@ -14,7 +14,7 @@ export type User = {
 export type Profile = User & {
   hasAvatar?: boolean;
   runtimePolicy?: { vehicleResultLimit: number; workOrderResultLimit: number; wechatMessageResultLimit: number };
-  wechatSyncHealth?: { state: string; lastSuccessfulSyncAt: string | null; lastHeartbeatAt: string | null };
+  wechatSyncHealth?: { state: string; lastSuccessfulSyncAt: string | null; lastHeartbeatAt: string | null } | null;
 };
 
 export type VehicleCandidate = {
@@ -82,7 +82,8 @@ async function performRequest<T>(path: string, init: RequestInit, retry: boolean
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
   const response = await fetch(path, { ...init, headers, credentials: "include" });
-  if (response.status === 401 && retry && !path.startsWith("/auth/")) {
+  const profileRead = path === "/auth/profile" && (!init.method || init.method === "GET");
+  if (response.status === 401 && retry && (!path.startsWith("/auth/") || profileRead)) {
     if (!refreshInFlight) refreshInFlight = refreshWebSession().finally(() => { refreshInFlight = null; });
     if (await refreshInFlight) return performRequest<T>(path, init, false);
   }
@@ -123,7 +124,7 @@ export async function refreshWebSession() {
 }
 
 export async function logout() { await request<void>("/auth/web-logout", { method: "POST" }, false); setAccessToken(null); }
-export const getProfile = () => request<Profile>("/auth/profile");
+export const getProfile = (signal?: AbortSignal) => request<Profile>("/auth/profile", { signal, cache: "no-store" });
 export const getUserAvatar = () => requestBlob("/auth/profile/avatar");
 export const updateOwnProfile = (payload: { username?: string; currentPassword?: string; password?: string }) => request<void>("/auth/profile", { method: "POST", body: JSON.stringify(payload) });
 export const uploadOwnAvatar = (file: File) => { const body = new FormData(); body.append("avatar", file); return request<Profile>("/auth/profile/avatar", { method: "POST", body }); };
