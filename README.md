@@ -2,7 +2,7 @@
 
 PlateView 是面向景区入口、巡查与车辆信息核验场景的 Android 应用及自建服务端。已登录用户可通过手动输入车牌片段，快速查询车辆归属、类别与通行信息；管理员可维护车辆档案、账号、Excel 导入批次与审计记录。
 
-当前构建版本为 `0.3.39`（`versionCode 43`，以 `android/app/build.gradle.kts` 为准）。Android 客户端最低支持 Android 12（API 31），采用 Kotlin 与 Jetpack Compose 开发；服务端采用 Kotlin、Ktor 与 PostgreSQL。
+当前构建版本为 `0.3.40`（`versionCode 44`，以 `android/app/build.gradle.kts` 为准）。Android 客户端最低支持 Android 12（API 31），采用 Kotlin 与 Jetpack Compose 开发；服务端采用 Kotlin、Ktor 与 PostgreSQL。
 
 ## 核心能力
 
@@ -14,7 +14,7 @@ PlateView 是面向景区入口、巡查与车辆信息核验场景的 Android �
 - 保存当前账号的本机搜索历史。
 - 使用 SQLCipher Room 保存加密车辆目录快照；目录未变化时，本地完成候选与详情查询，降低弱网场景的等待时间。
 - 通过目录版本在登录、页面恢复前台和联网后台任务中检查数据变化；检测到变化后原子替换本地快照。
-- 本地验收构建可用 `-PcatalogSyncMode=poll` 启用前台快速轮询，或用 `dual` 加上服务端事件提醒；默认 `legacy` 不变。事件只触发版本对账，不携带业务数据。[同步架构](docs/06-系统架构设计.md#9-前台目录同步)
+- 自 `0.3.40` 起，GitHub 正式 APK 构建启用 `dual`：前台快速轮询与服务端事件提醒并行。普通本地构建仍默认 `legacy`，可用 `-PcatalogSyncMode=poll` 或 `dual` 覆盖。事件只触发版本对账，不携带业务数据。[同步架构](docs/06-系统架构设计.md#9-前台目录同步)
 - 检测到新正式版后支持下载更新；网络中断时保留安装包断点，下次下载自动继续。
 - 管理员工作台提供车辆档案、账号、Excel 导入、发布、回滚和审计查询。
 - Android 管理员工作台的顶部箭头直达首页车辆查询；系统返回保留管理标签历史。微信车单详情的通行字段采用同行等高的两列布局，车牌单独展示。
@@ -24,6 +24,10 @@ PlateView 是面向景区入口、巡查与车辆信息核验场景的 Android �
 - Ubuntu 微信采集器在桌面登录后后台启动，按游标补传文本和图片，并在本机生成缩略图与预览图，电脑关机期间的消息会在下次开机后追赶。
 - Excel 导入采用预览、行级处置、确认发布与可追溯回滚流程，支持特殊后缀车牌。新增、更新、恢复和待失效记录只要尚未确认处置，都会显示冰湖绿色提示点并排在已处理记录之前；确认或跳过后提示点消失。
 - Android 使用森林冰湖绿主题，默认采用静态底色和边框，不开启实时背景采样、折射或模糊。仅已验证的 Android 16 OPPO PKM110（OP5DD7L1）在硬件加速开启、非低内存且未启用省电模式时允许实时玻璃；降级不改变功能。
+
+## 0.3.40 发布说明
+
+- 正式 APK 开启前台快速轮询与 SSE；通知不可用时继续轮询。实际可搜索时间还受微信采集入库、网络和手机同步影响。
 
 ## 0.3.39 发布说明
 
@@ -120,7 +124,7 @@ docker compose --env-file .env -f compose.production.yaml up -d
 
 推送形如 `v0.3.15` 的版本标签会额外执行正式签名构建，并在 GitHub 发行版中上传 `arm64-v8a`、`armeabi-v7a` 和 `universal` 三个 APK。服务器由 `root` 一次性安装 `plateview-update-mirror.timer` 后，每五分钟主动检查 GitHub Release，分别断点续传三个架构 APK，校验 SHA-256 后原子更新服务器镜像与 `latest.json`。客户端按设备架构选择 APK，GitHub 不可用或中途下载失败时，会复用同架构未完成文件并从服务器镜像继续断点下载。
 
-本次构建版本为 `0.3.39`（`versionCode 43`）。正式 APK 发布后可在 [GitHub Releases](https://github.com/jaydocoder/PlateView/releases) 下载。
+本次构建版本为 `0.3.40`（`versionCode 44`）。正式 APK 发布后可在 [GitHub Releases](https://github.com/jaydocoder/PlateView/releases) 下载。
 
 ## 文档索引
 

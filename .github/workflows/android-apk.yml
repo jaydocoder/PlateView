@@ -90,6 +90,7 @@ jobs:
         run: |
           ./gradlew :app:assembleRelease \
             -PplateviewApiBaseUrl=https://api.plateview.top/ \
+            -PcatalogSyncMode=dual \
             -PplateviewSentryDsn="$PLATEVIEW_SENTRY_DSN" \
             -PplateviewSentryEnvironment=production
           version_name=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)

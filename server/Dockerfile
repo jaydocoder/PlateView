@@ -4,6 +4,8 @@ COPY . .
 RUN --mount=type=cache,target=/root/.gradle ./gradlew --no-daemon installDist
 
 FROM eclipse-temurin:17-jre
+# 发布镜像启用目录通知；容器环境变量可覆盖，关闭后客户端仍会轮询。
+ENV CATALOG_LISTENER_ENABLED=true CATALOG_SSE_ENABLED=true
 RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client \
     && rm -rf /var/lib/apt/lists/*
